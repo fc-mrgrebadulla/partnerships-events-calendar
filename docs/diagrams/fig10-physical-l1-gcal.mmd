@@ -1,0 +1,19 @@
+flowchart LR
+  classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
+  classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
+  classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
+  E5[E5 Google Calendar API]:::ent
+  P61(6.1 Detect event change):::proc
+  P62(6.2 Decide calendar action):::proc
+  P63(6.3 Write to Google Calendar):::proc
+  P64(6.4 Save sync result):::proc
+  D3[(D3 events)]:::store
+  D8[(D8 audit_log)]:::store
+  D3 -- Insert or update webhook --> P61
+  P61 -- Changed event --> P62
+  P62 -- Create, update or remove --> P63
+  P63 -- API call --> E5
+  E5 -- Event ID or error --> P63
+  P63 -- Result --> P64
+  P64 -- gcal_event_id, synced_at --> D3
+  P64 -- Errors --> D8

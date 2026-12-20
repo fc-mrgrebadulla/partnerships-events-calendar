@@ -1,0 +1,30 @@
+flowchart LR
+  classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
+  classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
+  classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
+  E1[E1 Partnerships Admin]:::ent
+  E2[E2 Team Lead]:::ent
+  E3[E3 Viewer]:::ent
+  P21(2.1 Add Event):::proc
+  P22(2.2 Edit, Cancel or Reopen Event):::proc
+  P23(2.3 Set Partnerships Visibility):::proc
+  P24(2.4 Display and Filter Calendar):::proc
+  P25(2.5 Clear Test Entries):::proc
+  D3[(D3 Events)]:::store
+  D4[(D4 Requests)]:::store
+  D5[(D5 Decisions)]:::store
+  D8[(D8 Audit Log)]:::store
+  E1 -- Event details --> P21
+  P21 -- Event + assign-by date --> D3
+  E1 -- Changes, cancellation --> P22
+  P22 <--> D3
+  E1 -- Partnerships-only or attending --> P23
+  P23 <--> D3
+  P23 -- Declined requests with note --> D5
+  D4 --> P23
+  E1 -- Clear test entries --> P25
+  P25 -- Delete test records --> D3 & D4 & D5
+  D3 & D4 & D5 --> P24
+  P24 -- Calendar view --> E1 & E2
+  P24 -- Published calendar view --> E3
+  P21 & P22 & P23 & P25 -- Changes --> D8

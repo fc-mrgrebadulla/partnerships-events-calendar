@@ -1,0 +1,25 @@
+flowchart LR
+  classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
+  classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
+  classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
+  E1[E1 Partnerships Admin]:::ent
+  E2[E2 Team Lead]:::ent
+  P51(5.1 Update Ops Checklist):::proc
+  P52(5.2 Record QR Link and Brief):::proc
+  P53(5.3 Build Team Event Pack):::proc
+  P54(5.4 Upload Event Photos):::proc
+  P55(5.5 Review Ops and Photos):::proc
+  D3[(D3 Events)]:::store
+  D5[(D5 Decisions)]:::store
+  D6[(D6 Event Ops)]:::store
+  D7[(D7 Event Photos)]:::store
+  E1 -- Checklist ticks --> P51
+  P51 --> D6
+  E1 -- QR intake link, brief --> P52
+  P52 --> D6
+  D3 & D5 & D6 & D7 --> P53
+  P53 -- Event pack --> E2
+  E2 -- Photos --> P54
+  P54 --> D7
+  D3 & D6 & D7 --> P55
+  P55 -- Ops cards, photos --> E1
