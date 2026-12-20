@@ -1,0 +1,45 @@
+%%{init: {"layout": "elk"}}%%
+flowchart LR
+  classDef actor fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
+  classDef uc fill:#EBF7F7,stroke:#006772,color:#111928
+  V["Viewer"]:::actor
+  T["Team Lead"]:::actor
+  A["Partnerships Admin"]:::actor
+  G["Google Calendar"]:::actor
+  T -. "is also a" .-> V
+  A -. "is also a" .-> V
+  subgraph SYS["Partnerships Events Calendar"]
+    U1(["UC 01 Sign in and sign out"]):::uc
+    U2(["UC 02 Complete the guided tutorial"]):::uc
+    U3(["UC 03 View and filter the calendar"]):::uc
+    U4(["UC 04 Request an event"]):::uc
+    U5(["UC 05 Propose an event"]):::uc
+    U6(["UC 06 Edit, resubmit or withdraw a request"]):::uc
+    U7(["UC 07 Ask to be dropped"]):::uc
+    U13(["UC 13 View event pack and upload photos"]):::uc
+    U8(["UC 08 Review and decide a request"]):::uc
+    U9(["UC 09 Add, edit or cancel an event"]):::uc
+    U10(["UC 10 Set Partnerships-only or attending"]):::uc
+    U11(["UC 11 Drop an assigned team"]):::uc
+    U12(["UC 12 Manage event ops"]):::uc
+    U14(["UC 14 Manage users, roles and teams"]):::uc
+    U15(["UC 15 Publish events to Google Calendars"]):::uc
+  end
+  V --- U1
+  V --- U2
+  V --- U3
+  T --- U4
+  T --- U5
+  T --- U6
+  T --- U7
+  T --- U13
+  A --- U8
+  A --- U9
+  A --- U10
+  A --- U11
+  A --- U12
+  A --- U14
+  U9 -. "includes" .-> U15
+  U10 -. "includes" .-> U15
+  U15 --- G
+  style SYS fill:#F6F8F8,stroke:#66787C

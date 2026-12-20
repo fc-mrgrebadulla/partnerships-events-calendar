@@ -1,6 +1,6 @@
 # Data flow diagrams
 
-Figures 1 to 10 of Section II (Data Flow Diagrams) of the Partnerships Events Calendar system documentation.
+Figures 1 to 10 (Section II, Data Flow Diagrams) and Figure 11 (Section IV, use case diagram) of the Partnerships Events Calendar system documentation.
 
 Each figure has its Mermaid source (`.mmd`) and a rendered image (`.png`). To re-render one after editing it:
 
