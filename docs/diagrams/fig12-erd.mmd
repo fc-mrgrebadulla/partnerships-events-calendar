@@ -1,0 +1,73 @@
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#EBF7F7", "primaryBorderColor": "#006772", "lineColor": "#405D63", "fontFamily": "Arial"}, "er": {"layoutDirection": "LR"}, "layout": "elk"}}%%
+erDiagram
+  teams {
+    smallint team_id PK
+    varchar name
+  }
+  profiles {
+    uuid user_id PK,FK
+    user_role role
+    smallint team_id FK
+  }
+  events {
+    uuid event_id PK
+    varchar title
+    date start_date
+    region region
+    event_status status
+    smallint proposed_by_team_id FK
+    smallint assigned_team_id FK
+    uuid assigned_request_id FK
+    uuid created_by FK
+  }
+  requests {
+    uuid request_id PK
+    request_kind kind
+    uuid event_id FK
+    smallint team_id FK
+    uuid submitted_by FK
+    request_status status
+  }
+  decisions {
+    uuid decision_id PK
+    uuid request_id FK
+    decision_outcome outcome
+    uuid decided_by FK
+  }
+  event_ops {
+    uuid event_id PK,FK
+    boolean chk_venue "plus 7 more checklist fields"
+    varchar qr_url
+    uuid updated_by FK
+  }
+  event_photos {
+    uuid photo_id PK
+    uuid event_id FK
+    uuid uploaded_by FK
+    varchar storage_path
+  }
+  audit_log {
+    bigint audit_id PK
+    uuid actor_id FK
+    varchar action
+    audit_entity entity_type
+    uuid event_id FK
+    audit_outcome outcome
+    timestamptz created_at
+  }
+  teams ||--o{ profiles : "has team leads"
+  teams ||--o{ requests : "is requested for"
+  teams |o--o{ events : "is assigned"
+  teams |o--o{ events : "proposed"
+  profiles |o--o{ requests : "submits"
+  profiles |o--o{ decisions : "decides"
+  profiles |o--o{ events : "creates"
+  profiles |o--o{ event_ops : "updates"
+  profiles ||--o{ event_photos : "uploads"
+  profiles |o--o{ audit_log : "acts in"
+  events |o--o{ requests : "receives"
+  requests |o--o| events : "assigns"
+  requests ||--o{ decisions : "gets"
+  events ||--o| event_ops : "has"
+  events ||--o{ event_photos : "has"
+  events |o--o{ audit_log : "is logged in"

@@ -9,3 +9,5 @@ npx -p @mermaid-js/mermaid-cli mmdc -i fig02-logical-level0.mmd -o fig02-logical
 ```
 
 All diagrams use the ELK layout (`%%{init: {"layout": "elk"}}%%`), which mermaid.live also supports.
+
+| fig12-erd | Figure 12. Entity relationship diagram (keys and main fields) |
