@@ -1,6 +1,6 @@
-# Data flow diagrams
+# Diagrams
 
-Figures 1 to 10 (Section II, Data Flow Diagrams) and Figure 11 (Section IV, use case diagram) of the Partnerships Events Calendar system documentation.
+Figures 1 to 10 (Section II, Data Flow Diagrams) Figure 11 (Section IV, use case diagram) and Figure 12 (Section V, entity relationship diagram) of the Partnerships Events Calendar system documentation.
 
 Each figure has its Mermaid source (`.mmd`) and a rendered image (`.png`). To re-render one after editing it:
 
@@ -9,5 +9,3 @@ npx -p @mermaid-js/mermaid-cli mmdc -i fig02-logical-level0.mmd -o fig02-logical
 ```
 
 All diagrams use the ELK layout (`%%{init: {"layout": "elk"}}%%`), which mermaid.live also supports.
-
-| fig12-erd | Figure 12. Entity relationship diagram (keys and main fields) |
