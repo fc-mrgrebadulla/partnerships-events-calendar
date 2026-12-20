@@ -1,20 +1,21 @@
+%%{init: {"layout": "elk"}}%%
 flowchart LR
   classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
   classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
   classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
-  E1[E1 Admins: Gab, Mike / web browser]:::ent
-  E2[E2 Team Leads / web browser]:::ent
-  E3[E3 Viewers / web browser]:::ent
-  E4[E4 Google sign-in / OAuth]:::ent
-  E5[E5 Google Calendar API / Metro Manila and Regional calendars]:::ent
-  S(("0 Events Calendar web app / GitHub Pages + Supabase")):::proc
-  E1 -- HTTPS forms: events, decisions, ops, roles --> S
-  S -- Web pages: calendar, approvals, ops, teams --> E1
-  E2 -- HTTPS forms: requests, proposals, photo uploads --> S
-  S -- Web pages: calendar, my team, event packs --> E2
-  E3 -- Google sign-in --> S
-  S -- Web page: published calendar --> E3
-  S -- OAuth redirect --> E4
-  E4 -- ID token --> S
-  S -- Calendar API calls: insert, update, delete --> E5
-  E5 -- Calendar event IDs --> S
+  E1["E1 Admins (web browser)"]:::ent
+  E2["E2 Team Leads (web browser)"]:::ent
+  E3["E3 Viewers (web browser)"]:::ent
+  E4["E4 Google sign-in (OAuth)"]:::ent
+  E5["E5 Google Calendar API"]:::ent
+  S(("0 Events Calendar web app (GitHub Pages + Supabase)")):::proc
+  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Event details, Visibility setting, Test clear-out request, Decision, Drop instruction, Ops update" --> S
+  E2 -- "Sign-in details, Tutorial progress, Join request, Event proposal, Request change, Event photos" --> S
+  E3 -- "Sign-in details, Tutorial progress" --> S
+  S -- "Sign-in request" --> E4
+  E4 -- "Identity confirmation" --> S
+  S -- "Role-based menu, Tutorial steps, Change history, Calendar view, Pending items list, Ops status" --> E1
+  S -- "Role-based menu, Tutorial steps, Calendar view, Request status, Decision notice, Event pack" --> E2
+  S -- "Role-based menu, Tutorial steps, Published calendar view" --> E3
+  S -- "Event listing" --> E5
+  E5 -- "Calendar entry ID" --> S

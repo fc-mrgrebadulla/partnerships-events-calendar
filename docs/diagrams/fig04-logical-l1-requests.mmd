@@ -1,25 +1,31 @@
+%%{init: {"layout": "elk"}}%%
 flowchart LR
   classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
   classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
   classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
-  E2[E2 Team Lead]:::ent
-  P31(3.1 Check Request Eligibility):::proc
-  P32(3.2 Record Join Request):::proc
-  P33(3.3 Record Event Proposal):::proc
-  P34(3.4 Update Request):::proc
-  P35(3.5 Show Request Status):::proc
-  D3[(D3 Events)]:::store
-  D4[(D4 Requests)]:::store
-  D5[(D5 Decisions)]:::store
-  E2 -- Request to join --> P31
-  D3 -- Event state --> P31
-  D4 -- Queue --> P31
-  P31 -- Eligible request --> P32
-  P31 -- Reason not allowed --> E2
-  P32 -- Join request --> D4
-  E2 -- Proposal --> P33
-  P33 -- Proposal --> D4
-  E2 -- Edit and resubmit, withdraw, ask to drop --> P34
-  P34 <--> D4
-  D4 & D5 --> P35
-  P35 -- Status, queue position, decision note --> E2
+  E2["E2 Team Lead"]:::ent
+  P31("3.1 Check Request Eligibility"):::proc
+  P32("3.2 Record Join Request"):::proc
+  P33("3.3 Record Event Proposal"):::proc
+  P34("3.4 Update Request"):::proc
+  P35("3.5 Show Request Status"):::proc
+  D1[("D1 Profiles")]:::store
+  D3[("D3 Events")]:::store
+  D4[("D4 Requests")]:::store
+  D5[("D5 Decisions")]:::store
+  E2 -- "Join request" --> P31
+  D1 -- "Profile" --> P31
+  D3 -- "Event record" --> P31
+  D4 -- "Request record" --> P31
+  P31 -- "Eligible join request" --> P32
+  P31 -- "Request status" --> E2
+  P32 -- "Request record" --> D4
+  E2 -- "Event proposal" --> P33
+  D1 -- "Profile" --> P33
+  P33 -- "Request record" --> D4
+  E2 -- "Request change" --> P34
+  D4 -- "Request record" --> P34
+  P34 -- "Request record" --> D4
+  D4 -- "Request record" --> P35
+  D5 -- "Decision record" --> P35
+  P35 -- "Request status" --> E2

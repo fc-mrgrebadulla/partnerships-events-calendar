@@ -3,55 +3,82 @@ flowchart LR
   classDef ent fill:#ffffff,stroke:#023844,stroke-width:2px,color:#111928
   classDef proc fill:#EBF7F7,stroke:#006772,color:#111928
   classDef store fill:#F6F8F8,stroke:#66787C,color:#111928
-  E1[E1 Partnerships Admin]:::ent
-  E2[E2 Team Lead]:::ent
-  E3[E3 Viewer]:::ent
-  E4[E4 Identity Provider]:::ent
-  E5[E5 Shared Calendars]:::ent
-  P1(1.0 Manage Users and Access):::proc
-  P2(2.0 Manage Events):::proc
-  P3(3.0 Submit Requests and Proposals):::proc
-  P4(4.0 Review and Decide Requests):::proc
-  P5(5.0 Manage Event Ops and Packs):::proc
-  P6(6.0 Publish to Shared Calendars):::proc
-  D1[(D1 Profiles)]:::store
-  D2[(D2 Teams)]:::store
-  D3[(D3 Events)]:::store
-  D4[(D4 Requests)]:::store
-  D5[(D5 Decisions)]:::store
-  D6[(D6 Event Ops)]:::store
-  D7[(D7 Event Photos)]:::store
-  D8[(D8 Audit Log)]:::store
-  E1 & E2 & E3 -- Sign-in --> P1
-  P1 <-- Identity --> E4
-  E1 -- Role and team assignments --> P1
-  P1 <--> D1
-  D2 --> P1
-  P1 -- Changes --> D8
-  E1 -- Event details, visibility --> P2
-  P2 <--> D3
-  P2 -- Changes --> D8
-  P2 -- Calendar view --> E1 & E2
-  P2 -- Published calendar view --> E3
-  E2 -- Requests, proposals, changes --> P3
-  D3 -- Event state, queue --> P3
-  P3 <--> D4
-  P3 -- Request status --> E2
-  P4 -- Pending requests --> E1
-  E1 -- Decisions, drops --> P4
-  D4 --> P4
-  P4 --> D5
-  P4 -- Assigned team, new event --> D3
-  P4 -- New ops record --> D6
-  P4 -- Decisions --> D8
-  P4 -- Decision notice --> E2
-  E1 -- Ops updates --> P5
-  E2 -- Photos --> P5
-  P5 <--> D6
-  P5 <--> D7
-  D3 & D5 --> P5
-  P5 -- Event pack --> E2
-  P5 -- Ops status, photos --> E1
-  D3 -- Published events --> P6
-  P6 -- Event listings --> E5
-  P6 -- Calendar link --> D3
+  E1["E1 Partnerships Admin"]:::ent
+  E2["E2 Team Lead"]:::ent
+  E3["E3 Viewer"]:::ent
+  E4["E4 Identity Provider"]:::ent
+  E5["E5 Shared Calendars"]:::ent
+  P1("1.0 Manage Users and Access"):::proc
+  P2("2.0 Manage Events"):::proc
+  P3("3.0 Submit Requests and Proposals"):::proc
+  P4("4.0 Review and Decide Requests"):::proc
+  P5("5.0 Manage Event Ops and Packs"):::proc
+  P6("6.0 Publish to Shared Calendars"):::proc
+  D1[("D1 Profiles")]:::store
+  D2[("D2 Teams")]:::store
+  D3[("D3 Events")]:::store
+  D4[("D4 Requests")]:::store
+  D5[("D5 Decisions")]:::store
+  D6[("D6 Event Ops")]:::store
+  D7[("D7 Event Photos")]:::store
+  D8[("D8 Audit Log")]:::store
+  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details" --> P1
+  E2 -- "Sign-in details, Tutorial progress" --> P1
+  E3 -- "Sign-in details, Tutorial progress" --> P1
+  P1 -- "Sign-in request" --> E4
+  E4 -- "Identity confirmation" --> P1
+  P1 -- "Role-based menu, Tutorial steps, Change history" --> E1
+  P1 -- "Role-based menu, Tutorial steps" --> E2
+  P1 -- "Role-based menu, Tutorial steps" --> E3
+  P1 -- "Profile" --> D1
+  D1 -- "Profile" --> P1
+  P1 -- "Team" --> D2
+  D2 -- "Team" --> P1
+  P1 -- "Audit entry" --> D8
+  D8 -- "Audit entry" --> P1
+  E1 -- "Event details, Visibility setting, Test clear-out request" --> P2
+  D3 -- "Event record" --> P2
+  P2 -- "Event record" --> D3
+  D4 -- "Request record" --> P2
+  P2 -- "Request record" --> D4
+  D5 -- "Decision record" --> P2
+  P2 -- "Decision record" --> D5
+  D6 -- "Ops record" --> P2
+  P2 -- "Ops record" --> D6
+  P2 -- "Audit entry" --> D8
+  P2 -- "Calendar view" --> E1
+  P2 -- "Calendar view" --> E2
+  P2 -- "Published calendar view" --> E3
+  E2 -- "Join request, Event proposal, Request change" --> P3
+  D1 -- "Profile" --> P3
+  D3 -- "Event record" --> P3
+  D4 -- "Request record" --> P3
+  D5 -- "Decision record" --> P3
+  P3 -- "Request record" --> D4
+  P3 -- "Request status" --> E2
+  D3 -- "Event record" --> P4
+  D4 -- "Request record" --> P4
+  D5 -- "Decision record" --> P4
+  P4 -- "Pending items list" --> E1
+  E1 -- "Decision, Drop instruction" --> P4
+  P4 -- "Event record" --> D3
+  P4 -- "Decision record" --> D5
+  P4 -- "Ops record" --> D6
+  P4 -- "Audit entry" --> D8
+  P4 -- "Decision notice" --> E2
+  E1 -- "Ops update" --> P5
+  E2 -- "Event photos" --> P5
+  D1 -- "Profile" --> P5
+  D3 -- "Event record" --> P5
+  D5 -- "Decision record" --> P5
+  D6 -- "Ops record" --> P5
+  D7 -- "Photo record" --> P5
+  P5 -- "Ops record" --> D6
+  P5 -- "Photo record" --> D7
+  P5 -- "Event pack" --> E2
+  P5 -- "Ops status" --> E1
+  D3 -- "Event record" --> P6
+  P6 -- "Event listing" --> E5
+  E5 -- "Calendar entry ID" --> P6
+  P6 -- "Event record" --> D3
+  P6 -- "Audit entry" --> D8

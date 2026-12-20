@@ -8,4 +8,4 @@ Each figure has its Mermaid source (`.mmd`) and a rendered image (`.png`). To re
 npx -p @mermaid-js/mermaid-cli mmdc -i fig02-logical-level0.mmd -o fig02-logical-level0.png -s 2 -b white
 ```
 
-The Level 0 diagrams use the ELK layout (`%%{init: {"layout": "elk"}}%%`), which mermaid.live also supports.
+All diagrams use the ELK layout (`%%{init: {"layout": "elk"}}%%`), which mermaid.live also supports.
