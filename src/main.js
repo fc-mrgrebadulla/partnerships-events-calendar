@@ -1,6 +1,7 @@
 // Partnerships Events Calendar: web app entry point.
 // Milestone 1: sign-in, role-based menu, live calendar (month grid, filters, coming up, event details).
 import { createClient } from '@supabase/supabase-js';
+import QRious from 'qrious';
 import { SUPABASE_URL, SUPABASE_KEY, SIGN_IN, COMPANY_DOMAIN, QUEUE_MAX } from './config.js';
 import './styles.css';
 
@@ -242,22 +243,97 @@ function render() {
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
 }
-// My team (UC 06): the team's requests and proposals. Event packs and photos come in a later update.
+// My team (UC 06, UC 11, FR-41, FR-42): event packs for the team's events, then its requests and proposals.
 function viewMy() {
+  const today = manilaToday(), cut = ymd(new Date(pd(today).getTime() - 30 * 864e5));
+  const packs = S.events.filter((e) => e.assigned_team_id === myTeam() && e.status !== 'cancelled' && (e.end_date || e.start_date) >= cut)
+    .sort((a, b) => (a.start_date < b.start_date ? -1 : 1));
   const mine = S.reqs.filter((r) => r.team_id === myTeam()).sort((a, b) => ((b.updated_at || '') > (a.updated_at || '') ? 1 : -1));
   const evOf = (r) => S.events.find((e) => e.event_id === r.event_id);
-  return [h('div', { class: 'bar' }, h('h2', {}, teamName(myTeam()) + ': requests'),
+  return [h('div', { class: 'bar' }, h('h2', {}, teamName(myTeam()) + ': event packs'),
       h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event')),
-    h('p', { class: 'small mut' }, 'Only your team and Partnerships see these. Event packs and photo upload arrive in a later update.'),
+    h('p', { class: 'small mut' }, 'Only your team and Partnerships see these.'),
+    packs.length ? packs.map(packCard) : h('div', { class: 'empty' }, 'When Partnerships approves your team for an event, its pack appears here.'),
+    h('section', { style: 'margin-top:24px' }, h('h3', {}, 'Your team’s requests'),
     mine.length ? h('ol', { class: 'q' }, mine.map((r) => {
-      const ev = evOf(r), title = r.kind === 'join' ? ev?.title : r.proposed_title, when = r.kind === 'join' ? ev && fdr(ev.start_date, ev.end_date) : fdr(r.proposed_start, r.proposed_end);
+      const ev = evOf(r), title = r.kind === 'join' ? ev?.title : r.proposed_title, dates = r.kind === 'join' ? ev && fdr(ev.start_date, ev.end_date) : fdr(r.proposed_start, r.proposed_end);
       return h('li', {}, h('div', { class: 'hd' }, h('span', {}, (r.kind === 'propose' ? 'Proposal: ' : '') + (title || 'Event')), h('span', { class: 'chip ' + (RQCHIP[r.status] || 's-assigned') }, RQLABEL[r.status])),
-        when ? h('div', { class: 'small mut' }, when) : null, asksChips(reqAsks(r), decAsks(r)), decNote(r),
+        dates ? h('div', { class: 'small mut' }, dates) : null, asksChips(reqAsks(r), decAsks(r)), decNote(r),
         r.drop_asked && ['approved', 'partial'].includes(r.status) ? h('div', { class: 'small mut' }, 'Drop requested. Partnerships will confirm.') : null,
         h('div', { class: 'acts' }, r.event_id ? h('a', { href: '#e-' + r.event_id }, 'Open event') : null,
           r.status === 'revise' ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm(r.kind === 'join' ? { kind: 'join', event: ev, edit: r } : { kind: 'propose', edit: r }) }, 'Edit and resubmit') : null,
           ['pending', 'revise'].includes(r.status) ? h('button', { type: 'button', class: 'warn', onclick: () => withdraw(r) }, 'Withdraw') : null));
-    })) : h('div', { class: 'empty' }, 'No requests yet. Open an event on the calendar to request it, or propose one.')];
+    })) : h('div', { class: 'empty' }, 'No requests yet. Open an event on the calendar to request it, or propose one.'))];
+}
+function packCard(e) {
+  const o = S.ops[e.event_id] || {}, ar = S.reqs.find((r) => r.request_id === e.assigned_request_id);
+  const done = CHECK.filter(([k]) => o['chk_' + k]).length, qr = safeUrl(o.qr_url);
+  const photos = S.photos.filter((p) => p.event_id === e.event_id && p.uploaded_by === S.session.user.id);
+  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif', multiple: true, 'aria-label': 'Choose photos', style: 'max-width:320px' });
+  const up = h('button', { type: 'button', onclick: () => uploadPhotos(e, file, up) }, 'Upload photos');
+  return h('div', { class: 'card' },
+    h('h3', {}, h('a', { href: '#e-' + e.event_id }, e.title)),
+    h('div', { class: 'meta' }, [fdr(e.start_date, e.end_date), e.time_text, [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ')),
+    ar ? h('div', {}, h('b', {}, 'Approved: '), asksText(decAsks(ar) || {}).join(', ') || '–') : null, ar ? decNote(ar) : null,
+    o.brief ? h('p', { style: 'white-space:pre-wrap;margin:8px 0' }, h('b', {}, 'Brief: '), o.brief) : h('p', { class: 'mut small' }, 'Partnerships will add the brief here.'),
+    qr ? h('div', { class: 'qrbox' }, qrImg(qr), h('div', {}, h('b', {}, 'QR intake form'), h('br'), h('a', { href: qr, target: '_blank', rel: 'noopener' }, 'Open form'), ' ',
+      h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(qr).then(() => toast('Link copied.'), () => toast('Copy failed. Open the form and copy the link from there.', 1)) }, 'Copy link')))
+      : h('p', { class: 'mut small' }, 'Partnerships will add your QR intake form here.'),
+    h('div', { class: 'small mut' }, 'Ops checklist: ' + done + ' of ' + CHECK.length + ' done'),
+    h('h3', { style: 'font-size:16px;margin-top:12px' }, 'Your photos (' + photos.length + ')'),
+    photos.length ? photoGrid(photos) : h('p', { class: 'small mut', style: 'margin:4px 0' }, 'Upload photos after the event for documentation.'),
+    h('div', { class: 'acts' }, file, up));
+}
+function qrImg(url) {
+  const c = document.createElement('canvas');
+  new QRious({ element: c, value: url, size: 132, level: 'M' });
+  c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'QR code for the intake form');
+  return c;
+}
+// Photos are shrunk in the browser before upload (NFR-10): longest side 1600 px, JPEG, about 300 KB.
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], MAX_PX = 1600, TARGET_BYTES = 300 * 1024;
+async function shrink(f) {
+  const bmp = await createImageBitmap(f);
+  let blob;
+  // Try 1600 px first; if a photo is still too heavy at the lowest quality, try 1280 px.
+  for (const px of [MAX_PX, 1280]) {
+    const k = Math.min(1, px / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    for (const q of [0.82, 0.72, 0.62, 0.52]) {
+      blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+      if (blob && blob.size <= TARGET_BYTES) { bmp.close?.(); return blob; }
+    }
+  }
+  bmp.close?.();
+  return blob; // still a little over: upload it anyway, well under the 10 MB limit
+}
+async function uploadPhotos(e, input, btn) {
+  const files = [...input.files];
+  if (!files.length) return toast('Choose one or more photos first.', 1);
+  if (files.length > 20) return toast('Upload up to 20 photos at a time.', 1);
+  const bad = files.filter((f) => !PHOTO_TYPES.includes(f.type));
+  if (bad.length) return toast(bad[0].name + ' is not a photo. Use JPEG, PNG, WebP or GIF.', 1);
+  btn.disabled = true; input.disabled = true;
+  let ok = 0; const failed = [];
+  for (const [i, f] of files.entries()) {
+    btn.textContent = 'Uploading ' + (i + 1) + ' of ' + files.length + '…';
+    try {
+      const blob = await shrink(f);
+      if (!blob) throw new Error('could not read the photo');
+      const path = e.event_id + '/' + crypto.randomUUID() + '.jpg';
+      const { error: upErr } = await sb.storage.from('event-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+      if (upErr) throw upErr;
+      const name = f.name.replace(/\.[^.]+$/, '').slice(0, 240) + '.jpg';
+      const { error: rowErr } = await sb.from('event_photos').insert({ event_id: e.event_id, uploaded_by: S.session.user.id, storage_path: path, file_name: name, mime_type: 'image/jpeg', size_bytes: blob.size });
+      if (rowErr) throw rowErr;
+      ok++;
+    } catch (x) { failed.push(f.name + ' (' + errText(x) + ')'); }
+  }
+  btn.disabled = false; input.disabled = false; btn.textContent = 'Upload photos'; input.value = '';
+  if (failed.length) toast((ok ? ok + ' uploaded. ' : '') + 'Not uploaded: ' + failed.join('; '), 1);
+  else toast(ok + ' photo' + (ok > 1 ? 's' : '') + ' uploaded. Partnerships can see them.');
+  await refresh().catch((x) => toast(errText(x), 1));
 }
 function viewSoon() {
   const names = { my: 'My team', approvals: 'Approvals', ops: 'Event ops', teams: 'Teams' };
