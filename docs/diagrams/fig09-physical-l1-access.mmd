@@ -17,6 +17,7 @@ flowchart TB
   D1[("D1 profiles")]:::store
   D2[("D2 teams")]:::store
   D8[("D8 audit_log")]:::store
+  D9[("D9 pre_assignments")]:::store
   E1 -- "Sign-in details" --> P11
   E2 -- "Sign-in details" --> P11
   E3 -- "Sign-in details" --> P11
@@ -37,7 +38,12 @@ flowchart TB
   E1 -- "Tutorial progress" --> P15
   E2 -- "Tutorial progress" --> P15
   E3 -- "Tutorial progress" --> P15
-  E1 -- "Role and team assignment, Team details" --> P14
+  E1 -- "Role and team assignment, Team details, Team lead pre-assignment" --> P14
+  P14 -- "Pending pre-assignments" --> E1
+  D9 -- "Pre-assignment" --> P14
+  P14 -- "Pre-assignment" --> D9
+  D9 -- "Pre-assignment" --> P12
+  P12 -- "Pre-assignment" --> D9
   D1 -- "Profile" --> P14
   D2 -- "Team" --> P14
   P14 -- "Profile" --> D1

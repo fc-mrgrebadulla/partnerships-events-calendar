@@ -47,6 +47,12 @@ erDiagram
     uuid uploaded_by FK
     varchar storage_path
   }
+  pre_assignments {
+    uuid pre_assignment_id PK
+    varchar email
+    smallint team_id FK
+    uuid added_by FK
+  }
   audit_log {
     bigint audit_id PK
     uuid actor_id FK
@@ -59,6 +65,8 @@ erDiagram
   teams ||--o{ profiles : "has team leads"
   teams |o--o{ profiles : "is previewed by admins"
   teams ||--o{ requests : "is requested for"
+  teams ||--o{ pre_assignments : "is pre-assigned"
+  profiles |o--o{ pre_assignments : "adds"
   teams |o--o{ events : "is assigned"
   teams |o--o{ events : "proposed"
   profiles |o--o{ requests : "submits"
