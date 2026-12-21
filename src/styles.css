@@ -138,3 +138,8 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 12px;displ
 .hd2{display:flex;justify-content:space-between;align-items:center;gap:8px}.hd2 h3{margin:0}
 button.linkish{border:0;background:none;color:var(--open);min-height:32px;padding:4px 6px;font-size:13px;text-decoration:underline}
 @media(max-width:820px){.who{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.who .chip{max-width:100%;white-space:normal}}
+/* sidebar: long role chips and emails wrap inside the box */
+.who .chip{max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+.who .small{overflow-wrap:anywhere;min-width:0}
+/* phones: menu wraps into rows so every page is visible (no hidden sideways scroll) */
+@media(max-width:820px){#tabs{flex-wrap:wrap;overflow:visible;gap:6px}#tabs a{flex:1 1 calc(50% - 6px);min-width:0}}
