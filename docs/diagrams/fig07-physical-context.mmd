@@ -9,7 +9,7 @@ flowchart LR
   E4["E4 Google sign-in (OAuth)"]:::ent
   E5["E5 Google Calendar API"]:::ent
   S(("0 Events Calendar web app (GitHub Pages + Supabase)")):::proc
-  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Team lead pre-assignment, Event details, Visibility setting, Test clear-out request, Decision, Drop instruction, Ops update" --> S
+  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment, Event details, Visibility setting, Test clear-out request, Decision, Drop instruction, Ops update" --> S
   E2 -- "Sign-in details, Tutorial progress, Join request, Event proposal, Request change, Event photos" --> S
   E3 -- "Sign-in details, Tutorial progress" --> S
   S -- "Sign-in request" --> E4
