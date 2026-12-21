@@ -1,0 +1,376 @@
+// Partnerships Events Calendar: web app entry point.
+// Milestone 1: sign-in, role-based menu, live calendar (month grid, filters, coming up, event details).
+import { createClient } from '@supabase/supabase-js';
+import { SUPABASE_URL, SUPABASE_KEY, SIGN_IN, COMPANY_DOMAIN, QUEUE_MAX } from './config.js';
+import './styles.css';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+// ------------------------------------------------------------------ helpers
+const $ = (s) => document.querySelector(s);
+function h(tag, a, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(a || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k === 'value') e.value = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(9)) { if (c == null || c === false) continue; e.append(c.nodeType ? c : String(c)); }
+  return e;
+}
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const pd = (s) => { const [y, m, d] = String(s || '').split('-').map(Number); return y ? new Date(y, m - 1, d || 1) : null; };
+const MONFULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const fd = (s) => { const d = pd(s); return d ? DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate() : ''; };
+const fdr = (a, b) => (!b || b === a ? fd(a) : fd(a) + ' to ' + fd(b));
+// Today in Philippine time (NFR-24), whatever the device's own time zone.
+const manilaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+const safeUrl = (u) => (/^https:\/\//i.test(String(u || '')) ? String(u) : '');
+const AREAS = ['North Luzon','Central Luzon','South Luzon','Western Visayas (Iloilo, Bacolod)','Cebu','Other Visayas','Mindanao'];
+const STLABEL = { reserved: 'Partnerships only', open: 'Open', pending: 'Pending', assigned: 'Assigned', proposed: 'Proposed', cancelled: 'Cancelled' };
+
+function toast(text, bad) {
+  const p = h('p', { style: bad ? '' : 'background:var(--openbg);color:var(--open)', role: 'status' }, text);
+  const box = $('#msg'); if (!box) return;
+  box.replaceChildren(p);
+  clearTimeout(toast.t); toast.t = setTimeout(() => p.remove(), bad ? 9000 : 4500);
+}
+
+// ------------------------------------------------------------------ state
+const S = {
+  session: null, profile: null, teams: {}, events: [], creqs: [],
+  view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
+};
+const role = () => S.profile?.role || 'viewer';
+const isAdmin = () => role() === 'admin';
+const isTL = () => role() === 'team_lead';
+const myTeam = () => (isTL() ? S.profile.team_id : null);
+const teamName = (id) => S.teams[id]?.name || '';
+
+// ------------------------------------------------------------------ data
+async function loadProfile() {
+  const { data, error } = await sb.from('profiles').select('*').eq('user_id', S.session.user.id).maybeSingle();
+  if (error) throw error;
+  S.profile = data;
+}
+async function loadAll() {
+  const [teams, events, creqs] = await Promise.all([
+    sb.from('teams').select('*').order('sort_order'),
+    sb.from('events').select('*').order('start_date'),
+    role() === 'viewer' ? Promise.resolve({ data: [] }) : sb.rpc('calendar_requests'),
+  ]);
+  for (const r of [teams, events, creqs]) if (r.error) throw r.error;
+  S.teams = Object.fromEntries(teams.data.map((t) => [t.team_id, t]));
+  S.events = events.data;
+  S.creqs = creqs.data || [];
+  S.loaded = true;
+}
+let reloadTimer = 0;
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => {
+    try { await loadProfile(); await loadAll(); render(); } catch (e) { toast(errText(e), 1); }
+  }, 300);
+}
+let channel = null;
+function subscribe() {
+  if (channel) return;
+  // Live updates (NFR-19): any change the user may see triggers a quiet reload.
+  channel = sb.channel('calendar-changes');
+  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams']) {
+    channel.on('postgres_changes', { event: '*', schema: 'public', table }, scheduleReload);
+  }
+  channel.subscribe();
+}
+function errText(e) {
+  const m = e?.message || String(e || '');
+  if (/fetch|network/i.test(m)) return "Can't reach the server. Check your connection and try again.";
+  return m || 'Something went wrong. Try again.';
+}
+
+// ------------------------------------------------------------------ status logic
+const queueOf = (eventId) => S.creqs.filter((r) => r.kind === 'join' && r.event_id === eventId && ['pending', 'revise'].includes(r.status))
+  .sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+const proposals = () => S.creqs.filter((r) => r.kind === 'propose' && !r.event_id);
+function evState(e) {
+  if (e.status === 'cancelled') return 'cancelled';
+  if (e.partnerships_only) return 'reserved';
+  if (e.assigned_team_id) return 'assigned';
+  return queueOf(e.event_id).length ? 'pending' : 'open';
+}
+const pTag = (e) => (e && e.partnerships_attending && !e.partnerships_only ? ' + Partnerships' : '');
+const teamOf = (e) => (e.partnerships_only ? 'Partnerships' : e.assigned_team_id ? teamName(e.assigned_team_id) + pTag(e) : e.partnerships_attending ? 'Partnerships' : '');
+const inRegion = (r) => !S.region || (S.region === 'Regional' ? r && r !== 'Metro Manila' && r !== 'Online' : r === S.region);
+
+function items() {
+  const mine = myTeam();
+  const out = [];
+  for (const e of S.events) {
+    out.push({ kind: 'ev', id: e.event_id, title: e.title, start: e.start_date, end: e.end_date || e.start_date, st: evState(e), region: e.region, ev: e,
+      mine: !!mine && (e.assigned_team_id === mine || queueOf(e.event_id).some((r) => r.team_id === mine)) });
+  }
+  for (const r of proposals()) {
+    out.push({ kind: 'prop', id: r.request_id, title: r.proposed_title, start: r.proposed_start, end: r.proposed_end || r.proposed_start, st: 'proposed', region: r.proposed_region, r,
+      mine: !!mine && r.team_id === mine });
+  }
+  return out.filter((i) => i.start && inRegion(i.region))
+    .filter((i) => S.filter === 'all' || (S.filter === 'mine' ? i.mine : i.st === S.filter))
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+}
+function itemLabel(i) {
+  if (i.st === 'reserved') return i.title + ' · Partnerships only';
+  if (i.st === 'assigned') return i.title + ' · ' + teamOf(i.ev);
+  if (i.st === 'pending') return i.title + ' · ' + queueOf(i.id).length + '/' + QUEUE_MAX + pTag(i.ev);
+  if (i.st === 'proposed') return i.title + ' · ' + i.r.team_name;
+  return i.title + (i.kind === 'ev' ? pTag(i.ev) : '');
+}
+function chipOf(i, full) {
+  const label = i.st === 'assigned' ? (full ? 'Assigned: ' : '') + teamOf(i.ev)
+    : i.st === 'pending' ? 'Pending ' + queueOf(i.id).length + '/' + QUEUE_MAX + pTag(i.ev)
+    : STLABEL[i.st] + (i.kind === 'ev' ? pTag(i.ev) : '');
+  return h('span', { class: 'chip s-' + i.st + (i.mine ? ' s-mine' : '') }, label);
+}
+const itemMeta = (i) => [i.kind === 'ev' ? [i.ev.time_text, [i.ev.venue, i.ev.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ')
+  : [i.r.proposed_venue, 'proposed by ' + i.r.team_name].filter(Boolean).join(', '), i.region].filter(Boolean).join(' · ');
+
+// ------------------------------------------------------------------ sign-in page (UC 01)
+function renderSignIn(note) {
+  const email = h('input', { type: 'email', id: 'email', placeholder: 'name@' + COMPANY_DOMAIN, autocomplete: 'email', required: true });
+  const err = h('p', { class: 'err', hidden: !note || null, role: 'alert' }, note || '');
+  const sent = h('p', { class: 'mut', hidden: true });
+  const btn = h('button', { type: 'submit', class: 'pri' }, 'Send sign-in link');
+  const form = h('form', { class: 'signin-form', onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true; sent.hidden = true;
+    const v = email.value.trim().toLowerCase();
+    if (!v.endsWith('@' + COMPANY_DOMAIN)) { err.textContent = 'Sign in with your First Circle account (@' + COMPANY_DOMAIN + ').'; err.hidden = false; return; }
+    btn.disabled = true; btn.textContent = 'Sending…';
+    const { error } = await sb.auth.signInWithOtp({ email: v, options: { emailRedirectTo: location.origin + location.pathname } });
+    btn.disabled = false; btn.textContent = 'Send sign-in link';
+    if (error) { err.textContent = signInError(error); err.hidden = false; return; }
+    sent.textContent = 'Check your inbox at ' + v + ' and open the sign-in link on this device.'; sent.hidden = false;
+  } }, h('label', {}, 'Work email', email), btn, sent);
+  const google = h('button', { type: 'button', class: 'pri', onclick: () => sb.auth.signInWithOAuth({ provider: 'google',
+    options: { redirectTo: location.origin + location.pathname, queryParams: { hd: COMPANY_DOMAIN, prompt: 'select_account' } } }) }, 'Sign in with Google');
+  $('#app').replaceChildren(h('main', { class: 'signin' },
+    h('div', { class: 'signin-card' },
+      h('div', { class: 'brand' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
+      h('h1', {}, 'Sign in'),
+      h('p', { class: 'mut' }, 'Use your First Circle account.'),
+      err,
+      SIGN_IN.google ? google : null,
+      SIGN_IN.google && SIGN_IN.email ? h('p', { class: 'mut small', style: 'text-align:center;margin:0' }, 'or') : null,
+      SIGN_IN.email ? form : null)));
+}
+function signInError(error) {
+  const m = error?.message || '';
+  if (/database error|first circle/i.test(m)) return 'Sign in with your First Circle account (@' + COMPANY_DOMAIN + ').';
+  if (/rate limit|too many/i.test(m)) return 'Too many sign-in emails. Wait a few minutes and try again.';
+  return m || "Couldn't send the link. Try again.";
+}
+
+// ------------------------------------------------------------------ shell
+const ICONS = { calendar: 'M3 9h18M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
+  approvals: 'M9 11l3 3 8-8M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h9', ops: 'M4 6h16M4 12h16M4 18h10',
+  teams: 'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3',
+  my: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0' };
+function icon(k) {
+  const ns = 'http://www.w3.org/2000/svg', sv = document.createElementNS(ns, 'svg'), pa = document.createElementNS(ns, 'path');
+  sv.setAttribute('viewBox', '0 0 24 24'); sv.setAttribute('aria-hidden', 'true'); pa.setAttribute('d', ICONS[k] || ICONS.calendar); sv.append(pa); return sv;
+}
+// Pages per role (FR-04).
+function tabsFor() {
+  const t = [['calendar', 'Calendar']];
+  if (isTL()) t.push(['my', 'My team']);
+  if (isAdmin()) {
+    const n = S.creqs.filter((r) => r.status === 'pending').length;
+    t.push(['approvals', 'Approvals', n], ['ops', 'Event ops'], ['teams', 'Teams']);
+  }
+  return t;
+}
+function roleChip() {
+  if (isAdmin()) return 'Admin';
+  if (isTL()) return 'Team lead · ' + teamName(S.profile.team_id);
+  return 'Viewer';
+}
+function render() {
+  if (!S.session) return renderSignIn();
+  if (!S.profile) return renderSignIn('Your account could not be set up. Sign in with your First Circle account.');
+  const tabs = tabsFor();
+  if (!tabs.some(([k]) => k === S.view)) S.view = 'calendar';
+  const main = h('main', { id: 'main' });
+  $('#app').replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'side', 'aria-label': 'Calendar sections' },
+      h('div', { class: 'brand' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
+      h('nav', { id: 'tabs', 'aria-label': 'Views' }, tabs.map(([k, l, n]) => h('a', { href: '#' + k, 'aria-current': S.view === k ? 'page' : null },
+        icon(k), h('span', {}, l), n ? h('span', { class: 'n' }, String(n)) : null))),
+      h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
+        h('button', { type: 'button', onclick: signOut }, 'Sign out'))),
+    h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
+  const view = { calendar: viewCalendar, my: viewSoon, approvals: viewSoon, ops: viewSoon, teams: viewSoon }[S.view] || viewCalendar;
+  main.replaceChildren(...[view()].flat(9).filter(Boolean));
+}
+function viewSoon() {
+  const names = { my: 'My team', approvals: 'Approvals', ops: 'Event ops', teams: 'Teams' };
+  return [h('div', { class: 'bar' }, h('h2', {}, names[S.view])), h('div', { class: 'empty' }, 'This page is being built. It arrives in the next update.')];
+}
+async function signOut() {
+  await sb.auth.signOut();
+  S.session = null; S.profile = null; S.loaded = false;
+  if (channel) { sb.removeChannel(channel); channel = null; }
+  render();
+}
+function route() {
+  const hsh = location.hash.slice(1);
+  if (hsh.startsWith('e-')) { S.view = 'calendar'; S.sel = { k: 'ev', id: hsh.slice(2) }; }
+  else S.view = hsh || 'calendar';
+  render();
+}
+addEventListener('hashchange', route);
+
+// ------------------------------------------------------------------ calendar (UC 03, FR-10 to FR-15)
+function viewCalendar() {
+  const today = manilaToday();
+  if (!S.month) { const d = pd(today); S.month = new Date(d.getFullYear(), d.getMonth(), 1); }
+  const m = S.month, list = items();
+  const page = h('div', { class: 'ph' }, h('div', {}, h('h1', {}, 'Events calendar'),
+    h('p', {}, role() === 'viewer' ? 'Every published event and who has it.' : 'Every event and who has it. Team leads request open events; up to 3 teams can queue.')));
+  const head = h('div', { class: 'bar' }, h('h2', {}, MON[m.getMonth()] + ' ' + m.getFullYear()),
+    h('div', { class: 'ctl' },
+      h('button', { type: 'button', 'aria-label': 'Previous month', onclick: () => { S.month = new Date(m.getFullYear(), m.getMonth() - 1, 1); render(); } }, '‹'),
+      h('button', { type: 'button', onclick: () => { const d = pd(manilaToday()); S.month = new Date(d.getFullYear(), d.getMonth(), 1); render(); } }, 'Today'),
+      h('button', { type: 'button', 'aria-label': 'Next month', onclick: () => { S.month = new Date(m.getFullYear(), m.getMonth() + 1, 1); render(); } }, '›'),
+      h('select', { id: 'region', 'aria-label': 'Region', onchange: (e) => { S.region = e.target.value; render(); } },
+        h('option', { value: '' }, 'All regions'),
+        h('option', { value: 'Metro Manila', selected: S.region === 'Metro Manila' || null }, 'Metro Manila'),
+        h('optgroup', { label: 'Regional' }, h('option', { value: 'Regional', selected: S.region === 'Regional' || null }, 'All regional'),
+          AREAS.map((r) => h('option', { value: r, selected: S.region === r || null }, r))),
+        h('option', { value: 'Online', selected: S.region === 'Online' || null }, 'Online'))));
+  const keyList = [['all', 'All', ''], ['open', 'Open', 's-open'], ['pending', 'Pending', 's-pending'], ['assigned', 'Assigned', 's-assigned']];
+  if (isAdmin()) keyList.push(['reserved', 'Partnerships only', 's-reserved']);
+  if (role() !== 'viewer') keyList.push(['proposed', 'Proposed', 's-proposed']);
+  if (isTL()) keyList.push(['mine', 'My team', 's-mine']);
+  const keys = h('div', { class: 'keys', role: 'group', 'aria-label': 'Show' }, keyList.map(([k, l, c]) =>
+    h('button', { type: 'button', class: c || '', 'aria-pressed': String(S.filter === k), onclick: () => { S.filter = k; render(); } }, l)));
+  const grid = h('div', { class: 'cal' }, DOW.map((d) => h('div', { class: 'dh' }, d)));
+  const first = new Date(m.getFullYear(), m.getMonth(), 1 - m.getDay());
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i), ds = ymd(d);
+    if (i === 35 && d.getMonth() !== m.getMonth()) break;
+    const day = list.filter((x) => x.start <= ds && x.end >= ds);
+    grid.append(h('div', { class: 'd click' + (d.getMonth() !== m.getMonth() ? ' out' : '') + (ds === today ? ' today' : '') + (day.length ? ' has' : ''),
+      role: 'button', tabindex: '0', 'aria-label': 'Events on ' + fd(ds),
+      onclick: (e) => { if (!e.target.closest('button')) dayList(ds); },
+      onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); dayList(ds); } } },
+      h('div', { class: 'dn' }, h('b', {}, String(d.getDate())), day.length ? h('span', { class: 'cnt', 'aria-label': day.length + ' event' + (day.length > 1 ? 's' : '') }, String(day.length)) : null),
+      day.slice(0, 3).map((x) => h('button', { type: 'button', class: 'ev s-' + x.st + (x.mine ? ' s-mine' : '') + (S.sel && S.sel.id === x.id ? ' sel' : ''), title: itemLabel(x), onclick: () => openItem(x) }, itemLabel(x))),
+      day.length > 3 ? h('button', { type: 'button', class: 'more', onclick: () => dayList(ds) }, '+' + (day.length - 3) + ' more') : null));
+  }
+  const row = (x) => h('div', { class: 'row', tabindex: '0', role: 'button', onclick: () => openItem(x), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openItem(x); } } },
+    h('div', { class: 'dt' }, fd(x.start).slice(4), h('span', {}, fd(x.start).slice(0, 3) + (x.end !== x.start ? ' to ' + fd(x.end).slice(4) : ''))),
+    h('div', {}, h('div', { class: 't' }, x.title || 'Untitled'), h('div', { class: 'm' }, itemMeta(x))), chipOf(x));
+  // Coming up: the next 12 months, grouped by month (FR-11).
+  const now = pd(today), months = [];
+  for (let k = 0; k < 12; k++) {
+    const a = new Date(now.getFullYear(), now.getMonth() + k, 1), b = new Date(a.getFullYear(), a.getMonth() + 1, 0);
+    const ms = k === 0 ? today : ymd(a), me = ymd(b);
+    months.push({ key: ymd(a).slice(0, 7), label: MONFULL[a.getMonth()] + ' ' + a.getFullYear(), list: list.filter((x) => x.start <= me && x.end >= ms) });
+  }
+  const cnt = (n) => n + ' event' + (n === 1 ? '' : 's');
+  const body = (mo) => (mo.list.length ? mo.list.map(row) : h('p', { class: 'none' }, 'No events yet.'));
+  const [cur, ...rest] = months;
+  const agenda = h('section', { class: 'agenda' }, h('h3', {}, 'Coming up'),
+    h('div', { class: 'mo fixed' }, h('div', { class: 'mh' }, h('b', {}, cur.label), h('span', {}, cnt(cur.list.length))), body(cur)),
+    rest.map((mo) => h('details', { class: 'mo', open: S.openMonths.has(mo.key) || null, ontoggle: (e) => { e.target.open ? S.openMonths.add(mo.key) : S.openMonths.delete(mo.key); } },
+      h('summary', { class: 'mh' }, h('b', {}, mo.label), h('span', {}, cnt(mo.list.length))), body(mo))));
+  // Test entries notice for admins (FR-22).
+  const tests = isAdmin() && S.events.some((e) => e.is_test)
+    ? h('div', { class: 'card', style: 'background:var(--propbg);border-color:transparent' }, 'Test entries are on the calendar so you can check the look and the flow. Clear them before you share the calendar with team leads.')
+    : null;
+  const monthEnd = ymd(new Date(m.getFullYear(), m.getMonth() + 1, 0));
+  const counts = ['open', 'pending', 'assigned', 'reserved', 'proposed'].filter((k) => isAdmin() || k !== 'reserved')
+    .map((k) => [k, list.filter((x) => x.st === k && x.end >= ymd(m) && x.start <= monthEnd).length]);
+  const sel = selectedPanel();
+  const panel = h('aside', { class: 'panel', id: 'panel', 'aria-label': 'Selected event' }, sel
+    ? [h('div', { class: 'x' }, h('h2', {}, sel.title), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => { S.sel = null; history.replaceState(null, '', '#calendar'); render(); } }, '✕')), ...sel.body]
+    : [h('h2', {}, 'Select an event'), h('p', { class: 'mut', style: 'margin:0' }, 'Click any event to see its status, queue and who has it.'),
+       h('div', { class: 'stats' }, counts.map(([k, n]) => h('div', {}, h('span', { class: 'chip s-' + k }, STLABEL[k]), h('b', {}, String(n)))))]);
+  return [tests, page, keys, h('div', { class: 'calrow' }, h('section', { class: 'calcard' }, head, h('div', { class: 'scroll' }, grid)), panel), agenda];
+}
+
+// ------------------------------------------------------------------ event details (FR-14)
+const wide = () => matchMedia('(min-width: 1000px)').matches;
+function openItem(x) {
+  S.sel = { k: x.kind, id: x.id };
+  if (x.kind === 'ev') history.replaceState(null, '', '#e-' + x.id);
+  if (wide()) { if ($('#dlg').open) $('#dlg').close(); render(); return; }
+  const sel = selectedPanel(); if (sel) showDlg(sel.title, sel.body);
+}
+function selectedPanel() {
+  if (!S.sel) return null;
+  if (S.sel.k === 'ev') {
+    const e = S.events.find((v) => v.event_id === S.sel.id);
+    return e ? { title: e.title, body: eventBody(e) } : null;
+  }
+  const r = proposals().find((v) => v.request_id === S.sel.id);
+  return r ? { title: 'Proposed: ' + r.proposed_title, body: proposalBody(r) } : null;
+}
+function eventBody(e) {
+  const st = evState(e), q = queueOf(e.event_id), today = manilaToday();
+  const out = [
+    h('div', { class: 'meta' }, e.is_test ? h('span', { class: 'chip s-proposed', style: 'margin-right:8px' }, 'Test entry') : null,
+      [fdr(e.start_date, e.end_date), e.time_text, [e.venue, e.city].filter(Boolean).join(', '), e.region, e.event_type].filter(Boolean).join(' · ')),
+    h('div', {}, h('span', { class: 'chip s-' + st }, st === 'pending' ? 'Pending, ' + q.length + ' of ' + QUEUE_MAX + ' in queue' : st === 'assigned' ? 'Assigned to ' + teamName(e.assigned_team_id) : STLABEL[st]),
+      ' ', e.partnerships_attending && !e.partnerships_only ? h('span', { class: 'chip s-reserved' }, 'Partnerships attending') : null,
+      ' ', e.status !== 'cancelled' && !e.assigned_team_id && !e.partnerships_only && e.start_date >= today ? h('span', { class: 'small mut' }, 'Team needed by ' + fd(e.assign_by)) : null),
+  ];
+  if (e.organizer) out.push(h('div', {}, h('b', {}, 'Organizer: '), e.organizer));
+  if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
+  if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
+  if (role() !== 'viewer' && !e.partnerships_only) {
+    out.push(h('h3', {}, e.assigned_team_id ? 'Waiting list (' + q.length + ')' : 'Queue (' + q.length + ' of ' + QUEUE_MAX + ')'));
+    out.push(q.length ? h('ol', { class: 'q' }, q.map((r, i) => h('li', { class: i === 0 && !e.assigned_team_id ? 'top' : '' },
+      h('div', { class: 'hd' }, h('span', {}, (i + 1) + '. ' + r.team_name), h('span', { class: 'chip ' + (r.status === 'revise' ? 's-proposed' : 's-pending') }, r.status === 'revise' ? 'Sent back for changes' : i === 0 ? 'First in line' : 'Waiting')))))
+      : h('p', { class: 'mut' }, 'No requests yet.'));
+  }
+  return out;
+}
+function proposalBody(r) {
+  return [h('div', { class: 'meta' }, [fdr(r.proposed_start, r.proposed_end), r.proposed_time, [r.proposed_venue, r.proposed_city].filter(Boolean).join(', '), r.proposed_region].filter(Boolean).join(' · ')),
+    h('div', {}, h('span', { class: 'chip s-proposed' }, 'Proposed by ' + r.team_name + (r.status === 'revise' ? ' · Sent back for changes' : ' · Pending')))];
+}
+function showDlg(title, body) {
+  const dlg = $('#dlg');
+  $('#dlgbody').replaceChildren(h('div', { class: 'x' }, h('h2', {}, title), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')), ...body);
+  if (!dlg.open) dlg.showModal();
+}
+function dayList(ds) {
+  const l = items().filter((x) => x.start <= ds && x.end >= ds);
+  showDlg(fd(ds), [l.length ? h('div', {}, l.map((x) => h('button', { type: 'button', class: 'dayrow', onclick: () => { $('#dlg').close(); openItem(x); } },
+    h('span', {}, h('span', { class: 't' }, x.title || 'Untitled'), h('span', { class: 'm' }, itemMeta(x))), chipOf(x, 1))))
+    : h('p', { class: 'mut' }, 'No events yet.')]);
+}
+
+// ------------------------------------------------------------------ boot
+async function start(session) {
+  S.session = session;
+  if (!session) { render(); return; }
+  try {
+    await loadProfile();
+    if (S.profile) { await loadAll(); subscribe(); }
+  } catch (e) { toast(errText(e), 1); }
+  route();
+}
+sb.auth.onAuthStateChange((event, session) => {
+  if (event === 'SIGNED_IN' && !S.session) start(session);
+  if (event === 'SIGNED_OUT') { S.session = null; render(); }
+});
+const { data } = await sb.auth.getSession();
+// A failed first sign-in (for example a non-company account) comes back with an error in the address.
+const hashErr = new URLSearchParams(location.hash.slice(1)).get('error_description') || new URLSearchParams(location.search).get('error_description');
+if (hashErr && !data.session) { history.replaceState(null, '', location.pathname); renderSignIn(signInError({ message: hashErr })); }
+else start(data.session);
