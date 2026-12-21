@@ -233,14 +233,15 @@ function roleChip() {
   const label = isTL() ? 'Team lead · ' + teamName(myTeam()) : 'Viewer';
   return previewing() ? 'Previewing: ' + label : label;
 }
-// Banner shown on every page while an admin previews another role (FR-49).
-function previewBanner() {
+// Outline around the whole screen, with a 'Previewing as …' label and a Stop button, while an admin previews (FR-49, FR-50).
+const previewName = () => (isTL() ? 'Team lead' : 'Viewer');
+function previewFrame() {
   if (!previewing()) return null;
-  return h('div', { class: 'preview-bar', role: 'status' },
-    h('span', {}, h('b', {}, 'Preview: ' + (isTL() ? 'team lead of ' + teamName(myTeam()) : 'viewer') + '. '),
-      isTL() ? 'You see and act exactly as this team lead. Anything you send or change is saved for ' + teamName(myTeam()) + ' and logged under your name.'
-        : 'You see the calendar exactly as a viewer does.'),
-    h('button', { type: 'button', onclick: () => setPreview(null) }, 'Exit preview'));
+  return h('div', { class: 'preview-frame' },
+    h('div', { class: 'preview-tag', role: 'status' },
+      h('span', {}, h('b', {}, 'Previewing as ' + previewName() + (isTL() ? ' · ' + teamName(myTeam()) : '')),
+        h('span', { class: 'small' }, isTL() ? ' Anything you send or change is saved for this team.' : '')),
+      h('button', { type: 'button', onclick: () => setPreview(null) }, 'Stop Previewing as ' + previewName())));
 }
 // Choose a role to preview (FR-47).
 function previewForm() {
@@ -268,16 +269,17 @@ async function setPreview(r, teamId) {
   if (error) { toast(errText(error), 1); return false; }
   S.view = 'calendar'; S.sel = null; S.filter = 'all'; history.replaceState(null, '', '#calendar');
   try { await refresh(); } catch (x) { toast(errText(x), 1); return false; }
-  toast(r ? 'Preview started.' : 'Preview ended. You are back to your admin view.');
+  toast(r ? 'Previewing as ' + previewName() + (isTL() ? ' · ' + teamName(myTeam()) : '') + '.' : 'Preview stopped. You are back to your admin view.');
   return true;
 }
 function render() {
   if (!S.session) return renderSignIn();
   if (!S.profile) return renderSignIn('Your account could not be set up. Sign in with your First Circle account.');
   const tabs = tabsFor();
-  if (!tabs.some(([k]) => k === S.view)) S.view = 'calendar';
+  // A page the role cannot see (even from a typed address or a reload) falls back to the Calendar (FR-48).
+  if (!tabs.some(([k]) => k === S.view)) { S.view = 'calendar'; if (!location.hash.startsWith('#e-')) history.replaceState(null, '', '#calendar'); }
   const main = h('main', { id: 'main' });
-  $('#app').replaceChildren(h('div', { class: 'shell' },
+  $('#app').replaceChildren(previewFrame() || '', h('div', { class: 'shell' + (previewing() ? ' previewing' : '') },
     h('aside', { class: 'side', 'aria-label': 'Calendar sections' },
       h('div', { class: 'brand' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
       h('nav', { id: 'tabs', 'aria-label': 'Views' }, tabs.map(([k, l, n]) => h('a', { href: '#' + k, 'aria-current': S.view === k ? 'page' : null },
@@ -286,7 +288,9 @@ function render() {
         realAdmin() && !previewing() ? h('button', { type: 'button', onclick: previewForm }, 'Preview as…') : null,
         h('button', { type: 'button', onclick: signOut }, 'Sign out')),
       h('div', { class: 'version' }, 'Test Build Version ' + APP_VERSION)),
-    h('div', { class: 'content' }, previewBanner(), h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
+    h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
+  // Keep the preview label from covering the page: reserve its height at the top.
+  const tag = $('.preview-tag'); document.documentElement.style.setProperty('--pv-h', tag ? tag.offsetHeight + 16 + 'px' : '0px');
   const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewTeams }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
