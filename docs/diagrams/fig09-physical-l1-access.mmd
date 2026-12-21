@@ -13,6 +13,7 @@ flowchart LR
   P14("1.4 Assign role and team"):::proc
   P15("1.5 Run guided tutorial"):::proc
   P16("1.6 Show change history"):::proc
+  P17("1.7 Preview as another role"):::proc
   D1[("D1 profiles")]:::store
   D2[("D2 teams")]:::store
   D8[("D8 audit_log")]:::store
@@ -44,3 +45,7 @@ flowchart LR
   P14 -- "Audit entry" --> D8
   D8 -- "Audit entry" --> P16
   P16 -- "Change history" --> E1
+  E1 -- "Preview choice" --> P17
+  D1 -- "Profile" --> P17
+  P17 -- "Profile" --> D1
+  P17 -- "Audit entry" --> D8

@@ -8,6 +8,7 @@ erDiagram
     uuid user_id PK,FK
     user_role role
     smallint team_id FK
+    smallint preview_team_id FK
   }
   events {
     uuid event_id PK
@@ -56,6 +57,7 @@ erDiagram
     timestamptz created_at
   }
   teams ||--o{ profiles : "has team leads"
+  teams |o--o{ profiles : "is previewed by admins"
   teams ||--o{ requests : "is requested for"
   teams |o--o{ events : "is assigned"
   teams |o--o{ events : "proposed"
