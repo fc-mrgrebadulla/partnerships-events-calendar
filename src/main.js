@@ -53,7 +53,7 @@ function drawMsg() {
 
 // ------------------------------------------------------------------ state
 const S = {
-  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, users: [], audit: null, auditFilter: { user: '', event: '' }, userSearch: '', ops: {}, photos: [], photoUrls: {}, opsPast: false,
+  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, users: [], pre: [], audit: null, auditFilter: { user: '', event: '' }, userSearch: '', ops: {}, photos: [], photoUrls: {}, opsPast: false,
   view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
 };
 // Role preview (CR-01): an admin can preview as a team lead (of a chosen team) or a viewer.
@@ -75,7 +75,7 @@ async function loadProfile() {
 async function loadAll() {
   const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
   // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
-  const [teams, events, creqs, reqs, decs, people, ops, photos] = await Promise.all([
+  const [teams, events, creqs, reqs, decs, people, ops, photos, pre] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
     viewer ? none : sb.rpc('calendar_requests'),
@@ -84,8 +84,10 @@ async function loadAll() {
     role() === 'admin' ? sb.from('profiles').select('user_id, full_name, email, role, team_id, created_at').order('full_name') : none,
     viewer ? none : sb.from('event_ops').select('*'),
     viewer ? none : sb.from('event_photos').select('*').order('uploaded_at'),
+    role() === 'admin' ? sb.from('pre_assignments').select('*').order('created_at') : none,
   ]);
   for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
+  S.pre = pre.error ? [] : pre.data || []; // empty until migration 5 is run
   S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
   S.photos = photos.data || [];
   S.users = people.data || [];
@@ -115,7 +117,7 @@ function subscribe() {
   if (channel) return;
   // Live updates (NFR-19): any change the user may see triggers a quiet reload.
   channel = sb.channel('calendar-changes');
-  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams']) {
+  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams', 'pre_assignments']) {
     channel.on('postgres_changes', { event: '*', schema: 'public', table }, scheduleReload);
   }
   channel.subscribe();
@@ -779,7 +781,8 @@ function viewTeams() {
   return [h('div', { class: 'bar' }, h('h2', {}, 'Teams and people'),
       h('button', { type: 'button', class: 'pri', onclick: () => teamForm() }, 'Add a team')),
     h('p', { class: 'small mut' }, 'People appear here after they sign in for the first time. New people start as viewers. A role change applies the next time they load the page.'),
-    noLead.length ? h('div', { class: 'card', style: 'background:var(--pendbg);border-color:transparent' }, 'No team lead yet: ' + noLead.map((t) => t.name).join(', ') + '.') : null,
+    noLead.length ? h('div', { class: 'card', style: 'background:var(--pendbg);border-color:transparent' }, 'No team lead yet: ' + noLead.map((t) => t.name + (S.pre.some((x) => x.role === 'team_lead' && x.team_id === t.team_id) ? ' (pre-assigned)' : '')).join(', ') + '.') : null,
+    preSection(),
     h('div', { style: 'max-width:420px;margin:8px 0 16px' }, search),
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('h3', {}, 'Admins (' + admins.length + ')'), admins.length ? admins.map(row) : h('p', { class: 'small mut' }, 'No match.')),
@@ -787,9 +790,77 @@ function viewTeams() {
         return h('div', { class: 'card' }, h('div', { class: 'hd2' }, h('h3', {}, t.name),
             h('button', { type: 'button', class: 'linkish', 'aria-label': 'Rename ' + t.name, onclick: () => teamForm(t) }, 'Rename')),
           h('div', { class: 'small mut' }, leads.length + ' team lead' + (leads.length === 1 ? '' : 's') + ' · ' + upcoming(t.team_id) + ' upcoming event' + (upcoming(t.team_id) === 1 ? '' : 's')),
-          leads.map(row)); }),
+          leads.map(row),
+          S.pre.filter((x) => x.role === 'team_lead' && x.team_id === t.team_id).map((x) => h('div', { class: 'urow' },
+            h('div', { class: 'who2' }, h('b', {}, x.email), h('span', { class: 'small mut' }, 'Pre-assigned · not signed in yet')), h('span', { class: 'chip s-pending' }, 'Pending')))); }),
       h('div', { class: 'card' }, h('h3', {}, 'Viewers (' + viewers.length + ')'), viewers.length ? viewers.map(row) : h('p', { class: 'small mut' }, q ? 'No match.' : 'No viewers yet.'))),
     auditSection()];
+}
+// Pre-assign a role by email before a person's first sign-in (CR-02: FR-51 to FR-53).
+const APP_URL = 'https://fc-partnerships.github.io/partnerships-events-calendar/';
+const preLabel = (x) => (x.role === 'admin' ? 'Admin' : 'Team lead · ' + teamName(x.team_id));
+function roleTeamFields(roleVal, teamVal) {
+  const roleSel = h('select', {}, h('option', { value: 'team_lead', selected: roleVal === 'team_lead' || null }, 'Team lead'), h('option', { value: 'admin', selected: roleVal === 'admin' || null }, 'Admin'));
+  const teamSel = h('select', {}, h('option', { value: '' }, 'Pick a team'), Object.values(S.teams).map((t) => h('option', { value: t.team_id, selected: teamVal === t.team_id || null }, t.name)));
+  const teamField = field('Team', teamSel);
+  const sync = () => { teamField.hidden = roleSel.value !== 'team_lead'; };
+  roleSel.addEventListener('change', sync); sync();
+  return { roleSel, teamSel, roleField: field('Role', roleSel), teamField, read: () => ({ role: roleSel.value, team: roleSel.value === 'team_lead' ? Number(teamSel.value) || null : null }) };
+}
+function preSection() {
+  const email = h('input', { type: 'email', maxlength: 254, placeholder: 'name@' + COMPANY_DOMAIN, 'aria-label': 'Email to pre-assign' });
+  const f = roleTeamFields('team_lead', null);
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Pre-assign');
+  const form = h('form', { class: 'f2', style: 'align-items:end', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    const v = email.value.trim().toLowerCase(), { role: r, team } = f.read();
+    if (!new RegExp('^[a-z0-9._%+-]+@' + COMPANY_DOMAIN.replace('.', '\\.') + '$').test(v)) { err.textContent = 'Enter a @' + COMPANY_DOMAIN + ' email address.'; err.hidden = false; return; }
+    if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
+    go.disabled = true;
+    const { data, error } = await sb.rpc('preassign_role', { p_email: v, p_role: r, p_team_id: team });
+    go.disabled = false;
+    if (error) { err.textContent = errText(error); err.hidden = false; return; }
+    const what = r === 'admin' ? 'an admin' : 'team lead of ' + teamName(team);
+    toast(data.applied ? v + ' already has an account, so they are now ' + what + '.'
+      : 'Pre-assigned. Ask ' + v + ' to sign in at ' + APP_URL + ' with this email. They become ' + what + ' when they do.');
+    S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
+  } }, field('Email', email), f.roleField, f.teamField, h('div', {}, go));
+  return h('section', { class: 'card', style: 'margin:12px 0' }, h('h3', {}, 'Pre-assign by email'),
+    h('p', { class: 'small mut', style: 'margin:0 0 8px' }, 'Set someone up before they sign in for the first time. When they sign in with this email, they get this role straight away. No email is sent: tell them to open the app and sign in.'),
+    form, err,
+    h('h3', { style: 'font-size:15px;margin-top:14px' }, 'Pending (' + S.pre.length + ')'),
+    S.pre.length ? h('div', { class: 'scroll' }, h('table', { class: 'stack' },
+      h('thead', {}, h('tr', {}, ['Email', 'Role', 'Added', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, S.pre.map((x) => h('tr', {},
+        h('td', { 'data-l': 'Email' }, x.email), h('td', { 'data-l': 'Role' }, preLabel(x)),
+        h('td', { 'data-l': 'Added', class: 'small' }, when(x.created_at) + (x.added_by && S.people[x.added_by] ? ' by ' + S.people[x.added_by] : '')),
+        h('td', {}, h('div', { class: 'acts', style: 'margin:0' },
+          h('button', { type: 'button', 'aria-label': 'Change pre-assignment for ' + x.email, onclick: () => preEdit(x) }, 'Change'),
+          h('button', { type: 'button', class: 'warn', 'aria-label': 'Remove pre-assignment for ' + x.email, onclick: () => preRemove(x) }, 'Remove')))))))) :
+      h('p', { class: 'small mut', style: 'margin:0' }, 'Nobody is waiting to sign in.'));
+}
+function preEdit(x) {
+  const f = roleTeamFields(x.role, x.team_id);
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Save');
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    const { role: r, team } = f.read();
+    if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
+    go.disabled = true;
+    const { error } = await sb.from('pre_assignments').update({ role: r, team_id: team, added_by: S.session.user.id }).eq('pre_assignment_id', x.pre_assignment_id);
+    go.disabled = false;
+    if (error) { err.textContent = errText(error); err.hidden = false; return; }
+    $('#dlg').close(); toast('Saved. ' + x.email + ' will be ' + (r === 'admin' ? 'an admin' : 'team lead of ' + teamName(team)) + ' at first sign-in.');
+    S.audit = null; await refresh().catch((y) => toast(errText(y), 1));
+  } }, h('p', { class: 'mut', style: 'margin:0' }, x.email), f.roleField, f.teamField, err,
+    h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg('Change pre-assignment', [form]); dlgRedraw = null;
+}
+async function preRemove(x) {
+  if (!confirm('Remove the pre-assignment for ' + x.email + '? If they sign in later, they start as a viewer.')) return;
+  const { error } = await sb.from('pre_assignments').delete().eq('pre_assignment_id', x.pre_assignment_id);
+  if (error) return toast(errText(error), 1);
+  toast('Removed.'); S.audit = null; await refresh().catch((y) => toast(errText(y), 1));
 }
 // Change a person's role and team (FR-05).
 function userForm(u) {
@@ -851,7 +922,7 @@ async function loadAudit() {
   if (error) toast(errText(error), 1);
   if (S.view === 'teams') render();
 }
-const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync' };
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment' };
 const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
 function auditWhat(a) {
   const [ent, op] = a.action.split('.'), d = a.details || {};
@@ -859,6 +930,7 @@ function auditWhat(a) {
   if (a.event_id) name = S.events.find((e) => e.event_id === a.event_id)?.title || '';
   if (ent === 'profile') name = S.people[a.entity_id] || d.email || '';
   if (ent === 'team') name = S.teams[a.entity_id]?.name || d.name?.new || d.name || '';
+  if (ent === 'pre_assignment') { name = d.email || ''; if (op === 'delete' && !a.actor_id) return 'Pre-assignment used at first sign-in' + (name ? ': ' + name : ''); }
   if (ent === 'request' && !name) name = d.proposed_title?.new || d.proposed_title || '';
   return (ENTITY[ent] || ent) + ' ' + (VERB[op] || op) + (name ? ': ' + name : '');
 }
@@ -872,7 +944,7 @@ function auditDetails(a) {
   let txt;
   if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
     .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
-  else txt = ['status', 'outcome', 'role', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
+  else txt = ['status', 'outcome', 'role', 'team_id', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
   if (prev) txt = '[In preview as ' + (prev.role === 'team_lead' ? 'team lead of ' + teamName(prev.team_id) : 'viewer') + '] ' + txt;
   return txt.length > 220 ? txt.slice(0, 220) + '…' : txt;
 }
