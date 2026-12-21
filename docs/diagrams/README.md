@@ -1,6 +1,6 @@
 # Diagrams
 
-Figures 1 to 10 (Section II, Data Flow Diagrams), Figure 11 (Section IV, use case diagram) and Figure 12 (Section V, entity relationship diagram) of the Partnerships Events Calendar system documentation.
+Figures 1 to 10 (Section II, Data Flow Diagrams), Figure 11 (Section IV, use case diagram) Figure 12 (Section V, entity relationship diagram) and Figure 13 (Section VI, deployment diagram) of the Partnerships Events Calendar system documentation.
 
 Each figure has its Mermaid source (`.mmd`) and a rendered image (`.png`). To re-render one after editing it:
 
