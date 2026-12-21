@@ -20,7 +20,7 @@ Never put the secret key, the service_role key or the database password in this 
 1. In the SQL Editor, run each file in `supabase/migrations/` in order, then `supabase/seed/test_entries.sql`.
 2. **Authentication → Sign In / Providers → Email**: turn it on.
 3. **Authentication → URL Configuration**:
-   - Site URL: `https://fc-mrgrebadulla.github.io/partnerships-events-calendar/`
+   - Site URL: `https://fc-partnerships.github.io/partnerships-events-calendar/`
    - Redirect URLs: add the Site URL, and `http://localhost:5173/**` for local work.
 4. Sign in once, then make yourself an admin in the SQL Editor:
    ```sql
