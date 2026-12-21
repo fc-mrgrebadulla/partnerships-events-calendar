@@ -120,3 +120,4 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 12px;displ
 .signin-form input{min-height:44px}
 .mut{color:var(--mut)}.small{font-size:13px}
 .signin-card .brand small{color:var(--mut)}
+.grid2{align-items:start}

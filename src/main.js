@@ -52,7 +52,7 @@ function drawMsg() {
 
 // ------------------------------------------------------------------ state
 const S = {
-  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {},
+  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, ops: {}, photos: [], photoUrls: {}, opsPast: false,
   view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
 };
 const role = () => S.profile?.role || 'viewer';
@@ -70,15 +70,19 @@ async function loadProfile() {
 async function loadAll() {
   const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
   // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
-  const [teams, events, creqs, reqs, decs, people] = await Promise.all([
+  const [teams, events, creqs, reqs, decs, people, ops, photos] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
     viewer ? none : sb.rpc('calendar_requests'),
     viewer ? none : sb.from('requests').select('*').order('created_at'),
     viewer ? none : sb.from('decisions').select('*').order('decided_at'),
     role() === 'admin' ? sb.from('profiles').select('user_id, full_name, email') : none,
+    viewer ? none : sb.from('event_ops').select('*'),
+    viewer ? none : sb.from('event_photos').select('*').order('uploaded_at'),
   ]);
-  for (const r of [teams, events, creqs, reqs, decs, people]) if (r.error) throw r.error;
+  for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
+  S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
+  S.photos = photos.data || [];
   S.people = Object.fromEntries((people.data || []).map((x) => [x.user_id, x.full_name || x.email]));
   S.decList = decs.data || [];
   S.teams = Object.fromEntries(teams.data.map((t) => [t.team_id, t]));
@@ -234,7 +238,7 @@ function render() {
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
         h('button', { type: 'button', onclick: signOut }, 'Sign out'))),
     h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
-  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewSoon, teams: viewSoon }[S.view] || viewCalendar;
+  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewSoon }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
 }
@@ -555,6 +559,80 @@ function pshipBox(e, q) {
   return h('div', { class: 'card', style: 'background:var(--soft)' }, h('b', {}, 'Partnerships'),
     h('div', { class: 'small mut', style: 'margin:2px 0 8px' }, e.partnerships_only ? 'Only Partnerships attends. Team leads and viewers don’t see this event.' : 'Keep this event for Partnerships only, or join whichever team has it.'),
     h('div', { class: 'acts', style: 'margin-top:0;align-items:center' }, reserve, h('label', { style: 'display:flex;gap:8px;align-items:center;font-weight:500' }, att, 'Partnerships attending')));
+}
+
+// ------------------------------------------------------------------ event ops (UC 10, FR-37 to FR-40)
+const CHECK = [['venue', 'Venue requirements and permits'], ['ingress', 'Ingress and egress schedule'], ['materials', 'Booth, collaterals and giveaways ready'],
+  ['qr', 'QR intake form made and shared'], ['brief', 'Team briefed'], ['posting', 'Postings done (before and after, #fc-shoutout)'],
+  ['photos', 'Photos collected'], ['closed', 'Attendance closed in Partnerships Ops']];
+function viewOps() {
+  const today = manilaToday(), cut = ymd(new Date(pd(today).getTime() - 30 * 864e5));
+  const all = S.events.filter((e) => S.ops[e.event_id] && e.status !== 'cancelled').sort((a, b) => (a.start_date < b.start_date ? -1 : 1));
+  const upcoming = all.filter((e) => (e.end_date || e.start_date) >= today), past = all.filter((e) => (e.end_date || e.start_date) < today && (e.end_date || e.start_date) >= cut).reverse();
+  const list = S.opsPast ? past : upcoming;
+  return [h('div', { class: 'bar' }, h('h2', {}, 'Event ops'), h('span', { class: 'mut small' }, 'Only admins see this page.')),
+    h('div', { class: 'keys', role: 'group', 'aria-label': 'Show' },
+      h('button', { type: 'button', 'aria-pressed': String(!S.opsPast), onclick: () => { S.opsPast = false; render(); } }, 'Coming up (' + upcoming.length + ')'),
+      h('button', { type: 'button', 'aria-pressed': String(S.opsPast), onclick: () => { S.opsPast = true; render(); } }, 'Last 30 days (' + past.length + ')')),
+    list.length ? list.map(opsCard) : h('div', { class: 'empty' }, S.opsPast ? 'No events in the last 30 days.' : 'Approved events, and events Partnerships attends, show up here with their checklist.')];
+}
+function opsCard(e) {
+  const o = S.ops[e.event_id], done = CHECK.filter(([k]) => o['chk_' + k]).length;
+  const ar = S.reqs.find((r) => r.request_id === e.assigned_request_id), photos = S.photos.filter((p) => p.event_id === e.event_id);
+  const who = e.partnerships_only ? 'Partnerships only' : e.assigned_team_id ? teamName(e.assigned_team_id) + pTag(e) : 'Partnerships (no team yet)';
+  const prog = h('div', { class: 'prog', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(CHECK.length), 'aria-valuenow': String(done), 'aria-label': 'Checklist' },
+    h('i', { style: 'width:' + Math.round(done / CHECK.length * 100) + '%' }));
+  const count = h('div', { class: 'small mut' }, done + ' of ' + CHECK.length + ' done');
+  const qr = h('input', { type: 'url', maxlength: 500, value: o.qr_url || '', placeholder: 'https://' });
+  const brief = h('textarea', { rows: '4', placeholder: 'Call time, booth number, ingress gate, dress code, contact on site' }, o.brief || '');
+  const saveB = h('button', { type: 'button', onclick: async () => {
+    const u = qr.value.trim();
+    if (u && !safeUrl(u)) return toast('The QR link must start with https://', 1);
+    saveB.disabled = true;
+    const ok = await saveOps(e.event_id, { qr_url: u || null, brief: brief.value.trim() || null });
+    saveB.disabled = false;
+    if (ok) toast('Saved.');
+  } }, 'Save link and brief');
+  return h('div', { class: 'card' },
+    h('h3', {}, h('a', { href: '#e-' + e.event_id }, e.title)),
+    h('div', { class: 'meta' }, [fdr(e.start_date, e.end_date), who, [e.venue, e.city].filter(Boolean).join(', '), e.region].filter(Boolean).join(' · ')),
+    ar ? asksChips(reqAsks(ar), decAsks(ar)) : null,
+    prog, count,
+    h('div', { class: 'chk' }, CHECK.map(([k, l]) => h('label', {}, h('input', { type: 'checkbox', checked: o['chk_' + k] || null, onchange: async (x) => {
+      const v = x.target.checked;
+      if (!(await saveOps(e.event_id, { ['chk_' + k]: v }))) x.target.checked = !v;
+    } }), l))),
+    h('div', { class: 'grid2' }, field('QR intake link for the team', qr), field('Brief for the team', brief)),
+    h('div', { class: 'acts' }, saveB, o.updated_by ? h('span', { class: 'small mut', style: 'align-self:center' }, 'Last change ' + when(o.updated_at) + (S.people[o.updated_by] ? ' by ' + S.people[o.updated_by] : '')) : null),
+    h('h3', { style: 'font-size:16px;margin-top:14px' }, 'Photos from the team (' + photos.length + ')'),
+    photos.length ? photoGrid(photos) : h('p', { class: 'small mut', style: 'margin:4px 0' }, 'None yet. The team uploads them from My team after the event.'));
+}
+// Saves part of an ops record. The checklist redraws on the next live update; returns false on failure.
+async function saveOps(id, patch) {
+  const { error } = await sb.from('event_ops').update({ ...patch, updated_by: S.session.user.id }).eq('event_id', id);
+  if (error) { toast(errText(error), 1); return false; }
+  Object.assign(S.ops[id], patch, { updated_at: new Date().toISOString(), updated_by: S.session.user.id });
+  if (S.view === 'ops' && !Object.keys(patch).some((k) => k === 'qr_url' || k === 'brief')) render();
+  return true;
+}
+// Photos are private: show them through short-lived signed links (NFR-12).
+function photoGrid(list) {
+  const grid = h('div', { class: 'photos' }, list.map((p) => {
+    const img = h('img', { alt: p.file_name, loading: 'lazy' }), a = h('a', { target: '_blank', rel: 'noopener' }, img);
+    const u = S.photoUrls[p.storage_path];
+    if (u && u.until > Date.now()) { img.src = u.url; a.href = u.url; }
+    return h('figure', { 'data-path': p.storage_path }, a, h('figcaption', {}, S.people[p.uploaded_by] || p.file_name));
+  }));
+  const need = list.map((p) => p.storage_path).filter((x) => !(S.photoUrls[x]?.until > Date.now()));
+  if (need.length) sb.storage.from('event-photos').createSignedUrls(need, 3600).then(({ data }) => {
+    for (const d of data || []) {
+      if (!d.signedUrl) continue;
+      S.photoUrls[d.path] = { url: d.signedUrl, until: Date.now() + 50 * 60e3 };
+      const f = grid.querySelector('figure[data-path="' + CSS.escape(d.path) + '"]');
+      if (f) { f.querySelector('img').src = d.signedUrl; f.querySelector('a').href = d.signedUrl; }
+    }
+  });
+  return grid;
 }
 
 // ------------------------------------------------------------------ requests (UC 04 to UC 07, FR-20 to FR-29)
