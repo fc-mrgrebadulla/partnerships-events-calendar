@@ -2,7 +2,7 @@
 // Milestone 1: sign-in, role-based menu, live calendar (month grid, filters, coming up, event details).
 import { createClient } from '@supabase/supabase-js';
 import QRious from 'qrious';
-import { SUPABASE_URL, SUPABASE_KEY, SIGN_IN, COMPANY_DOMAIN, QUEUE_MAX } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, SIGN_IN, COMPANY_DOMAIN, QUEUE_MAX, APP_VERSION } from './config.js';
 import './styles.css';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -56,10 +56,14 @@ const S = {
   session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, ops: {}, photos: [], photoUrls: {}, opsPast: false,
   view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
 };
-const role = () => S.profile?.role || 'viewer';
+// Role preview (CR-01): an admin can preview as a team lead (of a chosen team) or a viewer.
+// The database applies the same preview, so these only decide what the screen offers.
+const realAdmin = () => S.profile?.role === 'admin';
+const previewing = () => realAdmin() && !!S.profile.preview_role;
+const role = () => (previewing() ? S.profile.preview_role : S.profile?.role || 'viewer');
 const isAdmin = () => role() === 'admin';
 const isTL = () => role() === 'team_lead';
-const myTeam = () => (isTL() ? S.profile.team_id : null);
+const myTeam = () => (!isTL() ? null : previewing() ? S.profile.preview_team_id : S.profile.team_id);
 const teamName = (id) => S.teams[id]?.name || '';
 
 // ------------------------------------------------------------------ data
@@ -192,7 +196,8 @@ function renderSignIn(note) {
       err,
       SIGN_IN.google ? google : null,
       SIGN_IN.google && SIGN_IN.email ? h('p', { class: 'mut small', style: 'text-align:center;margin:0' }, 'or') : null,
-      SIGN_IN.email ? form : null)));
+      SIGN_IN.email ? form : null,
+      h('p', { class: 'version' }, 'Version ' + APP_VERSION))));
 }
 function signInError(error) {
   const m = error?.message || '';
@@ -222,8 +227,46 @@ function tabsFor() {
 }
 function roleChip() {
   if (isAdmin()) return 'Admin';
-  if (isTL()) return 'Team lead · ' + teamName(S.profile.team_id);
-  return 'Viewer';
+  const label = isTL() ? 'Team lead · ' + teamName(myTeam()) : 'Viewer';
+  return previewing() ? 'Previewing: ' + label : label;
+}
+// Banner shown on every page while an admin previews another role (FR-49).
+function previewBanner() {
+  if (!previewing()) return null;
+  return h('div', { class: 'preview-bar', role: 'status' },
+    h('span', {}, h('b', {}, 'Preview: ' + (isTL() ? 'team lead of ' + teamName(myTeam()) : 'viewer') + '. '),
+      isTL() ? 'You see and act exactly as this team lead. Anything you send or change is saved for ' + teamName(myTeam()) + ' and logged under your name.'
+        : 'You see the calendar exactly as a viewer does.'),
+    h('button', { type: 'button', onclick: () => setPreview(null) }, 'Exit preview'));
+}
+// Choose a role to preview (FR-47).
+function previewForm() {
+  const roleSel = h('select', {}, h('option', { value: 'team_lead' }, 'Team lead'), h('option', { value: 'viewer' }, 'Viewer'));
+  const teamSel = h('select', {}, h('option', { value: '' }, 'Pick a team'), Object.values(S.teams).map((t) => h('option', { value: t.team_id }, t.name)));
+  const teamField = field('Team', teamSel);
+  roleSel.addEventListener('change', () => { teamField.hidden = roleSel.value !== 'team_lead'; });
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' });
+  const go = h('button', { type: 'submit', class: 'pri' }, 'Start preview');
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    if (roleSel.value === 'team_lead' && !teamSel.value) { err.textContent = 'Pick a team to preview.'; err.hidden = false; return; }
+    go.disabled = true;
+    const ok = await setPreview(roleSel.value, roleSel.value === 'team_lead' ? Number(teamSel.value) : null);
+    go.disabled = false;
+    if (ok) $('#dlg').close();
+  } },
+    h('p', { class: 'mut', style: 'margin:0' }, 'See and use the app exactly as a team lead or a viewer. In a team lead preview, anything you send or change is saved for that team and logged under your name. Your own role does not change.'),
+    field('Preview as', roleSel), teamField, err,
+    h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg('Preview as another role', [form]); dlgRedraw = null;
+}
+async function setPreview(r, teamId) {
+  const { error } = r ? await sb.rpc('start_preview', { p_role: r, p_team_id: teamId }) : await sb.rpc('end_preview');
+  if (error) { toast(errText(error), 1); return false; }
+  S.view = 'calendar'; S.sel = null; S.filter = 'all'; history.replaceState(null, '', '#calendar');
+  try { await refresh(); } catch (x) { toast(errText(x), 1); return false; }
+  toast(r ? 'Preview started.' : 'Preview ended. You are back to your admin view.');
+  return true;
 }
 function render() {
   if (!S.session) return renderSignIn();
@@ -237,8 +280,10 @@ function render() {
       h('nav', { id: 'tabs', 'aria-label': 'Views' }, tabs.map(([k, l, n]) => h('a', { href: '#' + k, 'aria-current': S.view === k ? 'page' : null },
         icon(k), h('span', {}, l), n ? h('span', { class: 'n' }, String(n)) : null))),
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
-        h('button', { type: 'button', onclick: signOut }, 'Sign out'))),
-    h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
+        realAdmin() && !previewing() ? h('button', { type: 'button', onclick: previewForm }, 'Preview as…') : null,
+        h('button', { type: 'button', onclick: signOut }, 'Sign out')),
+      h('div', { class: 'version' }, 'Version ' + APP_VERSION)),
+    h('div', { class: 'content' }, previewBanner(), h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
   const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewSoon }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
@@ -340,6 +385,7 @@ function viewSoon() {
   return [h('div', { class: 'bar' }, h('h2', {}, names[S.view])), h('div', { class: 'empty' }, 'This page is being built. It arrives in the next update.')];
 }
 async function signOut() {
+  if (previewing()) await sb.rpc('end_preview'); // signing out ends a preview (FR-50)
   await sb.auth.signOut();
   S.session = null; S.profile = null; S.loaded = false;
   if (channel) { sb.removeChannel(channel); channel = null; }
