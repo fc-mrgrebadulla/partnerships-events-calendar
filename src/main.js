@@ -193,7 +193,7 @@ function renderSignIn(note) {
     options: { redirectTo: location.origin + location.pathname, queryParams: { hd: COMPANY_DOMAIN, prompt: 'select_account' } } }) }, 'Sign in with Google');
   $('#app').replaceChildren(h('main', { class: 'signin' },
     h('div', { class: 'signin-card' },
-      h('div', { class: 'brand' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
+      h('div', { class: 'brand' }, h('img', { class: 'logo', src: import.meta.env.BASE_URL + 'logo.svg', alt: '', width: 30, height: 30 }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
       h('h1', {}, 'Sign in'),
       h('p', { class: 'mut' }, 'Use your First Circle account.'),
       err,
@@ -281,7 +281,7 @@ function render() {
   const main = h('main', { id: 'main' });
   $('#app').replaceChildren(previewFrame() || '', h('div', { class: 'shell' + (previewing() ? ' previewing' : '') },
     h('aside', { class: 'side', 'aria-label': 'Calendar sections' },
-      h('div', { class: 'brand' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
+      h('div', { class: 'brand' }, h('img', { class: 'logo', src: import.meta.env.BASE_URL + 'logo.svg', alt: '', width: 30, height: 30 }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
       h('nav', { id: 'tabs', 'aria-label': 'Views' }, tabs.map(([k, l, n]) => h('a', { href: '#' + k, 'aria-current': S.view === k ? 'page' : null },
         icon(k), h('span', {}, l), n ? h('span', { class: 'n' }, String(n)) : null))),
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),

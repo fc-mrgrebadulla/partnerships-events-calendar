@@ -18,7 +18,7 @@ label{display:grid;gap:4px;font-size:14px;font-weight:600;color:var(--ink)}
 .side{flex:1 1 240px;max-width:240px;background:#023844;color:#fff;padding:24px 16px;display:flex;flex-direction:column;gap:4px}
 .brand{padding:0 8px 22px;display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;line-height:1.2}
 .brand small{display:block;font-weight:500;font-size:12px;color:#AAE6DC}
-.brand i{width:30px;height:30px;border-radius:9999px;background:conic-gradient(#00A5A6 0 25%,#EA526F 0 50%,#FF8A5B 0 75%,#00A5A6 0);flex:none}
+.brand .logo{width:30px;height:30px;flex:none;display:block}
 #tabs{display:flex;flex-direction:column;gap:4px}
 #tabs a{display:flex;align-items:center;gap:12px;padding:12px;border-radius:12px;color:#BCECEC;text-decoration:none;font-weight:500;font-size:14px;min-height:44px}
 #tabs a:hover{background:#022C3B;color:#fff}

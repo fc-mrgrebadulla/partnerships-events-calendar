@@ -1,0 +1,33 @@
+<svg width="60" height="60" viewBox="0 0 60 60" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_5_604)">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M60 28.1633C59.0763 13.0325 46.9676 0.923778 31.8368 0C32.7605 15.1308 44.8692 27.2395 60 28.1633Z" fill="url(#paint0_radial_5_604)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M60 31.8367C59.0763 46.9675 46.9676 59.0762 31.8368 60C32.7605 44.8692 44.8692 32.7605 60 31.8367Z" fill="url(#paint1_radial_5_604)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M0 28.1633C0.923779 13.0325 13.0325 0.923778 28.1633 0C27.2395 15.1308 15.1308 27.2395 0 28.1633Z" fill="url(#paint2_radial_5_604)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M0 31.8367C0.923779 46.9675 13.0325 59.0762 28.1633 60C27.2395 44.8692 15.1308 32.7605 0 31.8367Z" fill="url(#paint3_radial_5_604)"/>
+</g>
+<defs>
+<radialGradient id="paint0_radial_5_604" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(60) rotate(180) scale(57.6 63.2249)">
+<stop stop-color="#EA526F"/>
+<stop offset="0.300487" stop-color="#EA526F"/>
+<stop offset="0.6" stop-color="#FF8A5B"/>
+</radialGradient>
+<radialGradient id="paint1_radial_5_604" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(60 60) rotate(-180) scale(57.6 63.2249)">
+<stop stop-color="#FF8A5B"/>
+<stop offset="0.300487" stop-color="#FF8A5B"/>
+<stop offset="0.6" stop-color="#FBB733"/>
+</radialGradient>
+<radialGradient id="paint2_radial_5_604" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(57.6 63.2249)">
+<stop stop-color="#00BDBE"/>
+<stop offset="0.25" stop-color="#00BDBE"/>
+<stop offset="0.6" stop-color="#AAE6DC"/>
+</radialGradient>
+<radialGradient id="paint3_radial_5_604" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 60) scale(57.6 63.2249)">
+<stop stop-color="#00BDBE"/>
+<stop offset="0.25" stop-color="#00BDBE"/>
+<stop offset="0.6" stop-color="#AAE6DC"/>
+</radialGradient>
+<clipPath id="clip0_5_604">
+<rect width="60" height="60" fill="white"/>
+</clipPath>
+</defs>
+</svg>
