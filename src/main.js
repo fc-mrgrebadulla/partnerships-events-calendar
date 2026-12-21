@@ -32,18 +32,27 @@ const fdr = (a, b) => (!b || b === a ? fd(a) : fd(a) + ' to ' + fd(b));
 const manilaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 const safeUrl = (u) => (/^https:\/\//i.test(String(u || '')) ? String(u) : '');
 const AREAS = ['North Luzon','Central Luzon','South Luzon','Western Visayas (Iloilo, Bacolod)','Cebu','Other Visayas','Mindanao'];
+const ASKS = [['attend', 'Attend'], ['booth', 'Booth'], ['speaking', 'Speaking slot'], ['collaterals', 'Collaterals or giveaways'], ['sponsorship', 'Sponsorship']];
+const RQLABEL = { pending: 'Pending', approved: 'Approved', partial: 'Approved with changes', declined: 'Declined', revise: 'Sent back for changes', dropped: 'Dropped', withdrawn: 'Withdrawn' };
+const RQCHIP = { pending: 's-pending', revise: 's-proposed', approved: 's-open', partial: 's-open' };
+const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH');
 const STLABEL = { reserved: 'Partnerships only', open: 'Open', pending: 'Pending', assigned: 'Assigned', proposed: 'Proposed', cancelled: 'Cancelled' };
 
+// Messages survive a page redraw: they live in state and drawMsg() puts them back after render().
+let msg = null;
 function toast(text, bad) {
-  const p = h('p', { style: bad ? '' : 'background:var(--openbg);color:var(--open)', role: 'status' }, text);
+  msg = { text, bad };
+  clearTimeout(toast.t); toast.t = setTimeout(() => { msg = null; drawMsg(); }, bad ? 9000 : 4500);
+  drawMsg();
+}
+function drawMsg() {
   const box = $('#msg'); if (!box) return;
-  box.replaceChildren(p);
-  clearTimeout(toast.t); toast.t = setTimeout(() => p.remove(), bad ? 9000 : 4500);
+  box.replaceChildren(...(msg ? [h('p', { style: msg.bad ? '' : 'background:var(--openbg);color:var(--open)', role: 'status' }, msg.text)] : []));
 }
 
 // ------------------------------------------------------------------ state
 const S = {
-  session: null, profile: null, teams: {}, events: [], creqs: [],
+  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {},
   view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
 };
 const role = () => S.profile?.role || 'viewer';
@@ -59,23 +68,34 @@ async function loadProfile() {
   S.profile = data;
 }
 async function loadAll() {
-  const [teams, events, creqs] = await Promise.all([
+  const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
+  // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
+  const [teams, events, creqs, reqs, decs] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
-    role() === 'viewer' ? Promise.resolve({ data: [] }) : sb.rpc('calendar_requests'),
+    viewer ? none : sb.rpc('calendar_requests'),
+    viewer ? none : sb.from('requests').select('*').order('created_at'),
+    viewer ? none : sb.from('decisions').select('*').order('decided_at'),
   ]);
-  for (const r of [teams, events, creqs]) if (r.error) throw r.error;
+  for (const r of [teams, events, creqs, reqs, decs]) if (r.error) throw r.error;
   S.teams = Object.fromEntries(teams.data.map((t) => [t.team_id, t]));
   S.events = events.data;
   S.creqs = creqs.data || [];
+  S.reqs = reqs.data || [];
+  S.decs = {};
+  for (const d of decs.data || []) S.decs[d.request_id] = d; // ordered by time, so the latest wins
   S.loaded = true;
 }
 let reloadTimer = 0;
 function scheduleReload() {
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(async () => {
-    try { await loadProfile(); await loadAll(); render(); } catch (e) { toast(errText(e), 1); }
+    try { await refresh(); } catch (e) { toast(errText(e), 1); }
   }, 300);
+}
+async function refresh() {
+  await loadProfile(); await loadAll(); render();
+  if ($('#dlg').open && dlgRedraw) dlgRedraw();
 }
 let channel = null;
 function subscribe() {
@@ -211,8 +231,26 @@ function render() {
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
         h('button', { type: 'button', onclick: signOut }, 'Sign out'))),
     h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
-  const view = { calendar: viewCalendar, my: viewSoon, approvals: viewSoon, ops: viewSoon, teams: viewSoon }[S.view] || viewCalendar;
+  const view = { calendar: viewCalendar, my: viewMy, approvals: viewSoon, ops: viewSoon, teams: viewSoon }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
+  drawMsg();
+}
+// My team (UC 06): the team's requests and proposals. Event packs and photos come in a later update.
+function viewMy() {
+  const mine = S.reqs.filter((r) => r.team_id === myTeam()).sort((a, b) => ((b.updated_at || '') > (a.updated_at || '') ? 1 : -1));
+  const evOf = (r) => S.events.find((e) => e.event_id === r.event_id);
+  return [h('div', { class: 'bar' }, h('h2', {}, teamName(myTeam()) + ': requests'),
+      h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event')),
+    h('p', { class: 'small mut' }, 'Only your team and Partnerships see these. Event packs and photo upload arrive in a later update.'),
+    mine.length ? h('ol', { class: 'q' }, mine.map((r) => {
+      const ev = evOf(r), title = r.kind === 'join' ? ev?.title : r.proposed_title, when = r.kind === 'join' ? ev && fdr(ev.start_date, ev.end_date) : fdr(r.proposed_start, r.proposed_end);
+      return h('li', {}, h('div', { class: 'hd' }, h('span', {}, (r.kind === 'propose' ? 'Proposal: ' : '') + (title || 'Event')), h('span', { class: 'chip ' + (RQCHIP[r.status] || 's-assigned') }, RQLABEL[r.status])),
+        when ? h('div', { class: 'small mut' }, when) : null, asksChips(reqAsks(r), decAsks(r)), decNote(r),
+        r.drop_asked && ['approved', 'partial'].includes(r.status) ? h('div', { class: 'small mut' }, 'Drop requested. Partnerships will confirm.') : null,
+        h('div', { class: 'acts' }, r.event_id ? h('a', { href: '#e-' + r.event_id }, 'Open event') : null,
+          r.status === 'revise' ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm(r.kind === 'join' ? { kind: 'join', event: ev, edit: r } : { kind: 'propose', edit: r }) }, 'Edit and resubmit') : null,
+          ['pending', 'revise'].includes(r.status) ? h('button', { type: 'button', class: 'warn', onclick: () => withdraw(r) }, 'Withdraw') : null));
+    })) : h('div', { class: 'empty' }, 'No requests yet. Open an event on the calendar to request it, or propose one.')];
 }
 function viewSoon() {
   const names = { my: 'My team', approvals: 'Approvals', ops: 'Event ops', teams: 'Teams' };
@@ -226,7 +264,11 @@ async function signOut() {
 }
 function route() {
   const hsh = location.hash.slice(1);
-  if (hsh.startsWith('e-')) { S.view = 'calendar'; S.sel = { k: 'ev', id: hsh.slice(2) }; }
+  if (hsh.startsWith('e-')) {
+    S.view = 'calendar'; S.sel = { k: 'ev', id: hsh.slice(2) };
+    const d = pd(S.events.find((e) => e.event_id === S.sel.id)?.start_date); // show the event's month
+    if (d) S.month = new Date(d.getFullYear(), d.getMonth(), 1);
+  }
   else S.view = hsh || 'calendar';
   render();
 }
@@ -238,7 +280,8 @@ function viewCalendar() {
   if (!S.month) { const d = pd(today); S.month = new Date(d.getFullYear(), d.getMonth(), 1); }
   const m = S.month, list = items();
   const page = h('div', { class: 'ph' }, h('div', {}, h('h1', {}, 'Events calendar'),
-    h('p', {}, role() === 'viewer' ? 'Every published event and who has it.' : 'Every event and who has it. Team leads request open events; up to 3 teams can queue.')));
+    h('p', {}, role() === 'viewer' ? 'Every published event and who has it.' : 'Every event and who has it. Team leads request open events; up to 3 teams can queue.')),
+    isTL() ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event') : null);
   const head = h('div', { class: 'bar' }, h('h2', {}, MON[m.getMonth()] + ' ' + m.getFullYear()),
     h('div', { class: 'ctl' },
       h('button', { type: 'button', 'aria-label': 'Previous month', onclick: () => { S.month = new Date(m.getFullYear(), m.getMonth() - 1, 1); render(); } }, '‹'),
@@ -308,7 +351,8 @@ function openItem(x) {
   S.sel = { k: x.kind, id: x.id };
   if (x.kind === 'ev') history.replaceState(null, '', '#e-' + x.id);
   if (wide()) { if ($('#dlg').open) $('#dlg').close(); render(); return; }
-  const sel = selectedPanel(); if (sel) showDlg(sel.title, sel.body);
+  const draw = () => { const sel = selectedPanel(); if (sel) showDlg(sel.title, sel.body); else $('#dlg').close(); };
+  draw(); dlgRedraw = draw;
 }
 function selectedPanel() {
   if (!S.sel) return null;
@@ -331,18 +375,159 @@ function eventBody(e) {
   if (e.organizer) out.push(h('div', {}, h('b', {}, 'Organizer: '), e.organizer));
   if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
   if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
+  const mine = myReqFor(e), past = (e.end_date || e.start_date) < today;
+  if (e.assigned_team_id) {
+    const own = isTL() && e.assigned_team_id === myTeam(), ar = S.reqs.find((r) => r.request_id === e.assigned_request_id);
+    if (own || isAdmin()) out.push(h('div', { class: 'card' }, h('b', {}, own ? 'Your team has this event.' : 'Assigned to ' + teamName(e.assigned_team_id)),
+      ar ? asksChips(reqAsks(ar), decAsks(ar)) : null, ar && own ? decNote(ar) : null,
+      own && ar ? h('div', { class: 'acts' }, h('a', { href: '#my' }, 'Open your team page'),
+        ar.drop_asked ? h('span', { class: 'mut small' }, 'Drop requested. Partnerships will confirm.') : h('button', { type: 'button', class: 'warn', onclick: () => askDrop(ar) }, 'Ask to drop us')) : null));
+  }
+  if (e.partnerships_attending && !e.partnerships_only && !isAdmin()) out.push(h('p', { class: 'small mut', style: 'margin:0' }, 'Partnerships is also attending.'));
   if (role() !== 'viewer' && !e.partnerships_only) {
     out.push(h('h3', {}, e.assigned_team_id ? 'Waiting list (' + q.length + ')' : 'Queue (' + q.length + ' of ' + QUEUE_MAX + ')'));
     out.push(q.length ? h('ol', { class: 'q' }, q.map((r, i) => h('li', { class: i === 0 && !e.assigned_team_id ? 'top' : '' },
-      h('div', { class: 'hd' }, h('span', {}, (i + 1) + '. ' + r.team_name), h('span', { class: 'chip ' + (r.status === 'revise' ? 's-proposed' : 's-pending') }, r.status === 'revise' ? 'Sent back for changes' : i === 0 ? 'First in line' : 'Waiting')))))
+      h('div', { class: 'hd' }, h('span', {}, (i + 1) + '. ' + r.team_name + (r.team_id === myTeam() ? ' (your team)' : '')), h('span', { class: 'chip ' + (r.status === 'revise' ? 's-proposed' : 's-pending') }, r.status === 'revise' ? 'Sent back for changes' : i === 0 ? 'First in line' : 'Waiting')))))
       : h('p', { class: 'mut' }, 'No requests yet.'));
   }
+  if (isTL() && !e.partnerships_only && !e.assigned_team_id) {
+    if (mine) {
+      const st = mine.status;
+      out.push(h('div', { class: 'card' }, h('b', {}, 'Your request: ' + RQLABEL[st]), decNote(mine), asksChips(reqAsks(mine)),
+        h('div', { class: 'acts' }, st === 'revise' ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'join', event: e, edit: mine }) }, 'Edit and resubmit') : null,
+          h('button', { type: 'button', class: 'warn', onclick: () => withdraw(mine) }, 'Withdraw'))));
+    } else if (e.status === 'cancelled' || past) out.push(h('p', { class: 'mut' }, 'This event is closed for requests.'));
+    else if (q.length >= QUEUE_MAX) out.push(h('p', { class: 'mut' }, 'The queue is full (' + QUEUE_MAX + ' teams). Check back: if a team drops out, a spot opens.'));
+    else out.push(h('div', { class: 'acts' }, h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'join', event: e }) },
+      q.length ? 'Join the queue (you would be #' + (q.length + 1) + ')' : 'Request this event')));
+  }
+  if (isAdmin() && !e.partnerships_only && !e.assigned_team_id && e.status !== 'cancelled' && !past && q.length < QUEUE_MAX)
+    out.push(h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => requestForm({ kind: 'join', event: e, admin: true }) }, 'Add a request for a team')));
+  if (role() === 'viewer' && !e.partnerships_only && !e.assigned_team_id) out.push(h('p', { class: 'small mut' }, 'Your team lead sends requests for your team.'));
   return out;
 }
 function proposalBody(r) {
-  return [h('div', { class: 'meta' }, [fdr(r.proposed_start, r.proposed_end), r.proposed_time, [r.proposed_venue, r.proposed_city].filter(Boolean).join(', '), r.proposed_region].filter(Boolean).join(' · ')),
-    h('div', {}, h('span', { class: 'chip s-proposed' }, 'Proposed by ' + r.team_name + (r.status === 'revise' ? ' · Sent back for changes' : ' · Pending')))];
+  const out = [h('div', { class: 'meta' }, [fdr(r.proposed_start, r.proposed_end), r.proposed_time, [r.proposed_venue, r.proposed_city].filter(Boolean).join(', '), r.proposed_region].filter(Boolean).join(' · ')),
+    h('div', {}, h('span', { class: 'chip s-proposed' }, 'Proposed by ' + r.team_name + ' · ' + RQLABEL[r.status]))];
+  const full = S.reqs.find((x) => x.request_id === r.request_id); // own team's (or admin's) full row
+  if (full) {
+    out.push(asksChips(reqAsks(full)), decNote(full));
+    if (full.proposed_organizer) out.push(h('div', {}, h('b', {}, 'Organizer: '), full.proposed_organizer));
+    if (safeUrl(full.proposed_url)) out.push(h('a', { href: safeUrl(full.proposed_url), target: '_blank', rel: 'noopener' }, 'Event page'));
+    if (full.note) out.push(h('p', { style: 'white-space:pre-wrap;margin:0' }, full.note));
+    if (isTL() && full.team_id === myTeam()) out.push(h('div', { class: 'acts' },
+      full.status === 'revise' ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose', edit: full }) }, 'Edit and resubmit') : null,
+      h('button', { type: 'button', class: 'warn', onclick: () => withdraw(full) }, 'Withdraw')));
+  }
+  return out;
 }
+
+// ------------------------------------------------------------------ requests (UC 04 to UC 07, FR-20 to FR-29)
+const ACTIVE = ['pending', 'revise', 'approved', 'partial'];
+const myReqFor = (e) => (isTL() ? S.reqs.find((r) => r.event_id === e.event_id && r.team_id === myTeam() && ACTIVE.includes(r.status)) : null);
+const reqAsks = (r) => ({ attend: r.ask_attend, booth: r.ask_booth, speaking: r.ask_speaking, collaterals: r.ask_collaterals, sponsorship: r.ask_sponsorship, sponsorship_amount: r.sponsorship_amount, sponsorship_note: r.sponsorship_note });
+function decAsks(r) {
+  const d = S.decs[r.request_id];
+  return d && ['approved', 'partial'].includes(d.outcome)
+    ? { attend: d.ok_attend, booth: d.ok_booth, speaking: d.ok_speaking, collaterals: d.ok_collaterals, sponsorship: d.ok_sponsorship, sponsorship_amount: d.ok_sponsorship_amount } : null;
+}
+// Asked-for items as chips; with a decision, items that were not approved are struck through.
+function asksChips(asked, ok) {
+  return h('div', { class: 'asks' }, ASKS.filter(([k]) => asked?.[k]).map(([k, l]) => {
+    const yes = !ok || ok[k];
+    return h('span', { class: 'chip' + (yes ? '' : ' no') }, k === 'sponsorship' ? 'Sponsorship ' + peso((ok && ok[k] ? ok : asked).sponsorship_amount) : l);
+  }));
+}
+function decNote(r) {
+  const d = S.decs[r.request_id];
+  return d?.note && d.decided_at >= (r.created_at || '') ? h('p', { style: 'margin:6px 0;white-space:pre-wrap' }, h('b', {}, 'Partnerships: '), d.note) : null;
+}
+function field(label, el) { return h('label', {}, label, el); }
+function regionOpts(sel) {
+  return ['Metro Manila', ...AREAS, 'Online'].map((r) => h('option', { value: r, selected: r === sel || null }, r));
+}
+function requestForm({ kind, event: e, date, edit, admin }) {
+  const today = manilaToday(), a = edit ? reqAsks(edit) : { attend: true };
+  const inp = (v, at) => h('input', { value: v ?? '', ...at });
+  const teamSel = h('select', { required: true }, h('option', { value: '' }, 'Pick a team'),
+    Object.values(S.teams).filter((t) => t.is_active !== false).map((t) => h('option', { value: t.team_id }, t.name)));
+  const P = edit || {};
+  const F = { proposed_title: inp(P.proposed_title, { required: true, maxlength: 200, placeholder: 'Event name' }),
+    proposed_start: inp(P.proposed_start || date, { type: 'date', required: true, min: today }),
+    proposed_end: inp(P.proposed_end, { type: 'date', min: today }),
+    proposed_time: inp(P.proposed_time, { maxlength: 60, placeholder: 'e.g. 9 AM to 5 PM' }),
+    proposed_region: h('select', {}, regionOpts(P.proposed_region || 'Metro Manila')),
+    proposed_venue: inp(P.proposed_venue, { maxlength: 150, placeholder: 'Venue' }),
+    proposed_city: inp(P.proposed_city, { maxlength: 80, placeholder: 'City' }),
+    proposed_organizer: inp(P.proposed_organizer, { maxlength: 150, placeholder: 'Association or organizer' }),
+    proposed_url: inp(P.proposed_url, { type: 'url', maxlength: 500, placeholder: 'https://' }) };
+  const chk = Object.fromEntries(ASKS.map(([k]) => [k, h('input', { type: 'checkbox', checked: !!a[k] || null })]));
+  const amt = inp(a.sponsorship ? Number(a.sponsorship_amount) : '', { type: 'number', min: '0', step: '500', inputmode: 'numeric', placeholder: 'Amount in pesos' });
+  const snote = inp(a.sponsorship_note, { maxlength: 300, placeholder: 'What the sponsorship covers' });
+  const sponsorBox = h('div', { class: 'f2' }, field('Sponsorship amount', amt), field('Sponsorship details', snote));
+  const showSponsor = () => { sponsorBox.hidden = !chk.sponsorship.checked; };
+  chk.sponsorship.addEventListener('change', showSponsor); showSponsor();
+  const head = inp(edit?.headcount, { type: 'number', min: '1', max: '999', inputmode: 'numeric' });
+  const people = inp(edit?.people, { maxlength: 500, placeholder: 'Names of who will go' });
+  const note = h('textarea', { rows: '3', placeholder: kind === 'propose' ? 'Why this event, expected leads, anything Partnerships should know' : 'Anything Partnerships should know' }, edit?.note || '');
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' });
+  const save = h('button', { type: 'submit', class: 'pri' }, edit ? 'Resubmit' : kind === 'propose' ? 'Send proposal' : 'Send request');
+  const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; save.textContent = edit ? 'Resubmit' : kind === 'propose' ? 'Send proposal' : 'Send request'; };
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
+    ev.preventDefault(); err.hidden = true;
+    const p = { kind };
+    if (admin) { if (!teamSel.value) return fail('Pick a team.'); p.team_id = Number(teamSel.value); }
+    for (const [k] of ASKS) p['ask_' + k] = chk[k].checked;
+    if (!ASKS.some(([k]) => p['ask_' + k])) return fail('Tick at least one thing you need.');
+    p.sponsorship_amount = p.ask_sponsorship ? Number(amt.value || 0) : 0;
+    if (p.ask_sponsorship && !(p.sponsorship_amount > 0)) return fail('Add the sponsorship amount.');
+    p.sponsorship_note = p.ask_sponsorship ? snote.value.trim() : '';
+    if (head.value && !(Number(head.value) >= 1 && Number(head.value) <= 999)) return fail('How many will attend: enter a number from 1 to 999.');
+    p.headcount = head.value ? Number(head.value) : null;
+    p.people = people.value.trim(); p.note = note.value.trim();
+    if (kind === 'propose') {
+      for (const [k, el] of Object.entries(F)) p[k] = el.value.trim() || null;
+      if (!p.proposed_title || !p.proposed_start) return fail('Add the event name and start date.');
+      if (p.proposed_start < today) return fail('The start date is in the past.');
+      if (p.proposed_end && p.proposed_end < p.proposed_start) return fail('The end date is before the start date.');
+      if (p.proposed_url && !safeUrl(p.proposed_url)) return fail('The link must start with https://');
+    } else p.event_id = e.event_id;
+    save.disabled = true; save.textContent = 'Sending…';
+    const { data, error } = edit ? await sb.rpc('resubmit_request', { p_request_id: edit.request_id, p }) : await sb.rpc('submit_request', { p });
+    if (error) return fail(errText(error));
+    $('#dlg').close();
+    toast(edit ? 'Resubmitted. Partnerships will review it again.' : kind === 'propose' ? 'Proposal sent to Partnerships.'
+      : 'Request sent. ' + (admin ? 'The team is' : 'You are') + ' #' + data.position + ' in the queue.');
+    await refresh().catch((x) => toast(errText(x), 1));
+  } },
+    kind === 'join' ? h('p', { class: 'mut', style: 'margin:0' }, e.title + ' · ' + fdr(e.start_date, e.end_date))
+      : h('p', { class: 'mut', style: 'margin:0' }, 'Partnerships approves or declines each part. Approved proposals go on the calendar under your team.'),
+    admin ? field('Team', teamSel) : null,
+    kind === 'propose' ? [field('Event name', F.proposed_title),
+      h('div', { class: 'f2' }, field('Start date', F.proposed_start), field('End date (if more than one day)', F.proposed_end)),
+      h('div', { class: 'f2' }, field('Time', F.proposed_time), field('Region', F.proposed_region)),
+      h('div', { class: 'f2' }, field('Venue', F.proposed_venue), field('City', F.proposed_city)),
+      h('div', { class: 'f2' }, field('Organizer', F.proposed_organizer), field('Link', F.proposed_url))] : null,
+    h('fieldset', {}, h('legend', {}, 'What you need'), h('div', { class: 'chk' }, ASKS.map(([k, l]) => h('label', {}, chk[k], l))), sponsorBox),
+    h('div', { class: 'f2' }, field('How many will attend', head), field('Who', people)),
+    field('Notes', note), err,
+    h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg(edit ? 'Edit request' : kind === 'propose' ? 'Propose an event' : admin ? 'Add a request for a team' : 'Request this event', [form]);
+  dlgRedraw = null; // a form is open: live updates must not wipe what the user typed
+}
+async function withdraw(r) {
+  if (!confirm('Withdraw this request? Your team leaves the queue.')) return;
+  const { error } = await sb.rpc('withdraw_request', { p_request_id: r.request_id });
+  if (error) return toast(errText(error), 1);
+  toast('Withdrawn.'); await refresh().catch((x) => toast(errText(x), 1));
+}
+async function askDrop(r) {
+  if (!confirm('Ask Partnerships to drop your team from this event? Your team keeps it until they confirm.')) return;
+  const { error } = await sb.rpc('ask_drop', { p_request_id: r.request_id });
+  if (error) return toast(errText(error), 1);
+  toast('Partnerships will see your drop request.'); await refresh().catch((x) => toast(errText(x), 1));
+}
+let dlgRedraw = null;
 function showDlg(title, body) {
   const dlg = $('#dlg');
   $('#dlgbody').replaceChildren(h('div', { class: 'x' }, h('h2', {}, title), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')), ...body);
@@ -350,9 +535,10 @@ function showDlg(title, body) {
 }
 function dayList(ds) {
   const l = items().filter((x) => x.start <= ds && x.end >= ds);
-  showDlg(fd(ds), [l.length ? h('div', {}, l.map((x) => h('button', { type: 'button', class: 'dayrow', onclick: () => { $('#dlg').close(); openItem(x); } },
+  dlgRedraw = () => dayList(ds);
+  showDlg(fd(ds), [isTL() && ds >= manilaToday() ? h('div', { class: 'acts', style: 'margin:0' }, h('button', { type: 'button', onclick: () => requestForm({ kind: 'propose', date: ds }) }, 'Propose an event on this day')) : null,l.length ? h('div', {}, l.map((x) => h('button', { type: 'button', class: 'dayrow', onclick: () => { $('#dlg').close(); openItem(x); } },
     h('span', {}, h('span', { class: 't' }, x.title || 'Untitled'), h('span', { class: 'm' }, itemMeta(x))), chipOf(x, 1))))
-    : h('p', { class: 'mut' }, 'No events yet.')]);
+    : h('p', { class: 'mut' }, 'No events yet.')].filter(Boolean));
 }
 
 // ------------------------------------------------------------------ boot
