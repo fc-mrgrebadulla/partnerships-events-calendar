@@ -53,7 +53,7 @@ function drawMsg() {
 
 // ------------------------------------------------------------------ state
 const S = {
-  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, ops: {}, photos: [], photoUrls: {}, opsPast: false,
+  session: null, profile: null, teams: {}, events: [], creqs: [], reqs: [], decs: {}, decList: [], people: {}, users: [], audit: null, auditFilter: { user: '', event: '' }, userSearch: '', ops: {}, photos: [], photoUrls: {}, opsPast: false,
   view: 'calendar', month: null, filter: 'all', region: '', sel: null, openMonths: new Set(), loaded: false,
 };
 // Role preview (CR-01): an admin can preview as a team lead (of a chosen team) or a viewer.
@@ -81,14 +81,15 @@ async function loadAll() {
     viewer ? none : sb.rpc('calendar_requests'),
     viewer ? none : sb.from('requests').select('*').order('created_at'),
     viewer ? none : sb.from('decisions').select('*').order('decided_at'),
-    role() === 'admin' ? sb.from('profiles').select('user_id, full_name, email') : none,
+    role() === 'admin' ? sb.from('profiles').select('user_id, full_name, email, role, team_id, created_at').order('full_name') : none,
     viewer ? none : sb.from('event_ops').select('*'),
     viewer ? none : sb.from('event_photos').select('*').order('uploaded_at'),
   ]);
   for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
   S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
   S.photos = photos.data || [];
-  S.people = Object.fromEntries((people.data || []).map((x) => [x.user_id, x.full_name || x.email]));
+  S.users = people.data || [];
+  S.people = Object.fromEntries(S.users.map((x) => [x.user_id, x.full_name || x.email]));
   S.decList = decs.data || [];
   S.teams = Object.fromEntries(teams.data.map((t) => [t.team_id, t]));
   S.events = events.data;
@@ -197,7 +198,7 @@ function renderSignIn(note) {
       SIGN_IN.google ? google : null,
       SIGN_IN.google && SIGN_IN.email ? h('p', { class: 'mut small', style: 'text-align:center;margin:0' }, 'or') : null,
       SIGN_IN.email ? form : null,
-      h('p', { class: 'version' }, 'Version ' + APP_VERSION))));
+      h('p', { class: 'version' }, 'Test Build Version ' + APP_VERSION))));
 }
 function signInError(error) {
   const m = error?.message || '';
@@ -282,9 +283,9 @@ function render() {
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
         realAdmin() && !previewing() ? h('button', { type: 'button', onclick: previewForm }, 'Preview as…') : null,
         h('button', { type: 'button', onclick: signOut }, 'Sign out')),
-      h('div', { class: 'version' }, 'Version ' + APP_VERSION)),
+      h('div', { class: 'version' }, 'Test Build Version ' + APP_VERSION)),
     h('div', { class: 'content' }, previewBanner(), h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
-  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewSoon }[S.view] || viewCalendar;
+  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewTeams }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
 }
@@ -755,6 +756,142 @@ function photoGrid(list) {
     }
   });
   return grid;
+}
+
+// ------------------------------------------------------------------ teams and people (UC 14, FR-05 to FR-07)
+const ROLELABEL = { admin: 'Admin', team_lead: 'Team lead', viewer: 'Viewer' };
+function viewTeams() {
+  const today = manilaToday(), q = S.userSearch.trim().toLowerCase();
+  const match = (u) => !q || (u.full_name || '').toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+  const users = S.users.filter(match);
+  const row = (u) => h('div', { class: 'urow' },
+    h('div', { class: 'who2' }, h('b', {}, u.full_name || u.email), h('span', { class: 'small mut' }, u.email + (u.user_id === S.session.user.id ? ' (you)' : ''))),
+    h('span', { class: 'chip' + (u.role === 'admin' ? ' s-reserved' : u.role === 'team_lead' ? ' s-open' : '') }, ROLELABEL[u.role]),
+    h('button', { type: 'button', 'aria-label': 'Change role or team for ' + (u.full_name || u.email), onclick: () => userForm(u) }, 'Change'));
+  const teams = Object.values(S.teams);
+  const upcoming = (id) => S.events.filter((e) => e.assigned_team_id === id && (e.end_date || e.start_date) >= today && e.status !== 'cancelled').length;
+  const noLead = teams.filter((t) => !S.users.some((u) => u.role === 'team_lead' && u.team_id === t.team_id));
+  const search = h('input', { type: 'search', placeholder: 'Find a person by name or email', 'aria-label': 'Find a person', value: S.userSearch,
+    oninput: (e) => { S.userSearch = e.target.value; const pos = e.target.selectionStart; render(); const el = $('#usersearch'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } } });
+  search.id = 'usersearch';
+  const admins = users.filter((u) => u.role === 'admin'), viewers = users.filter((u) => u.role === 'viewer');
+  if (S.audit === null) loadAudit();
+  return [h('div', { class: 'bar' }, h('h2', {}, 'Teams and people'),
+      h('button', { type: 'button', class: 'pri', onclick: () => teamForm() }, 'Add a team')),
+    h('p', { class: 'small mut' }, 'People appear here after they sign in for the first time. New people start as viewers. A role change applies the next time they load the page.'),
+    noLead.length ? h('div', { class: 'card', style: 'background:var(--pendbg);border-color:transparent' }, 'No team lead yet: ' + noLead.map((t) => t.name).join(', ') + '.') : null,
+    h('div', { style: 'max-width:420px;margin:8px 0 16px' }, search),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('h3', {}, 'Admins (' + admins.length + ')'), admins.length ? admins.map(row) : h('p', { class: 'small mut' }, 'No match.')),
+      teams.map((t) => { const leads = users.filter((u) => u.role === 'team_lead' && u.team_id === t.team_id);
+        return h('div', { class: 'card' }, h('div', { class: 'hd2' }, h('h3', {}, t.name),
+            h('button', { type: 'button', class: 'linkish', 'aria-label': 'Rename ' + t.name, onclick: () => teamForm(t) }, 'Rename')),
+          h('div', { class: 'small mut' }, leads.length + ' team lead' + (leads.length === 1 ? '' : 's') + ' · ' + upcoming(t.team_id) + ' upcoming event' + (upcoming(t.team_id) === 1 ? '' : 's')),
+          leads.map(row)); }),
+      h('div', { class: 'card' }, h('h3', {}, 'Viewers (' + viewers.length + ')'), viewers.length ? viewers.map(row) : h('p', { class: 'small mut' }, q ? 'No match.' : 'No viewers yet.'))),
+    auditSection()];
+}
+// Change a person's role and team (FR-05).
+function userForm(u) {
+  const roleSel = h('select', {}, Object.entries(ROLELABEL).map(([k, l]) => h('option', { value: k, selected: u.role === k || null }, l)));
+  const teamSel = h('select', {}, h('option', { value: '' }, 'Pick a team'), Object.values(S.teams).map((t) => h('option', { value: t.team_id, selected: u.team_id === t.team_id || null }, t.name)));
+  const teamField = field('Team', teamSel);
+  const sync = () => { teamField.hidden = roleSel.value !== 'team_lead'; };
+  roleSel.addEventListener('change', sync); sync();
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Save');
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    const r = roleSel.value, team = r === 'team_lead' ? Number(teamSel.value) || null : null;
+    if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
+    if (u.user_id === S.session.user.id && r !== 'admin' && !confirm('Remove your own admin role? You will lose access to Approvals, Event ops and Teams.')) return;
+    go.disabled = true;
+    const { error } = await sb.rpc('admin_set_user', { p_user_id: u.user_id, p_role: r, p_team_id: team });
+    go.disabled = false;
+    if (error) { err.textContent = errText(error); err.hidden = false; return; }
+    $('#dlg').close();
+    toast((u.full_name || u.email) + ' is now ' + (r === 'team_lead' ? 'team lead of ' + teamName(team) : r === 'admin' ? 'an admin' : 'a viewer') + '.');
+    S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
+  } },
+    h('p', { class: 'mut', style: 'margin:0' }, u.email), field('Role', roleSel), teamField,
+    h('p', { class: 'small mut', style: 'margin:0' }, 'Admins approve requests and run event ops. Team leads request events for their team. Viewers see the calendar only.'),
+    err, h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg('Change role: ' + (u.full_name || u.email), [form]); dlgRedraw = null;
+}
+// Add or rename a team (FR-06).
+function teamForm(t) {
+  const name = h('input', { maxlength: 40, value: t?.name || '', placeholder: 'e.g. Expanding 8', required: true });
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, t ? 'Rename' : 'Add team');
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    const v = name.value.trim().replace(/\s+/g, ' ');
+    if (!v) { err.textContent = 'Enter a team name.'; err.hidden = false; return; }
+    if (Object.values(S.teams).some((x) => x.name.toLowerCase() === v.toLowerCase() && x.team_id !== t?.team_id)) { err.textContent = 'A team with this name already exists.'; err.hidden = false; return; }
+    go.disabled = true;
+    const sort = Math.max(0, ...Object.values(S.teams).map((x) => x.sort_order || 0)) + 1;
+    const { error } = t ? await sb.from('teams').update({ name: v }).eq('team_id', t.team_id) : await sb.from('teams').insert({ name: v, sort_order: sort });
+    go.disabled = false;
+    if (error) { err.textContent = /duplicate|unique/i.test(error.message) ? 'A team with this name already exists.' : errText(error); err.hidden = false; return; }
+    $('#dlg').close(); toast(t ? 'Renamed to ' + v + '.' : v + ' added.');
+    S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
+  } },
+    field('Team name', name), err, h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg(t ? 'Rename ' + t.name : 'Add a team', [form]); dlgRedraw = null;
+  setTimeout(() => name.focus(), 0);
+}
+// Change history (FR-07): the latest 100 audit entries, filtered by person or event.
+let auditLoading = false;
+async function loadAudit() {
+  if (auditLoading) return; auditLoading = true;
+  let qy = sb.from('audit_log').select('*').order('created_at', { ascending: false }).limit(100);
+  if (S.auditFilter.user) qy = qy.eq('actor_id', S.auditFilter.user);
+  if (S.auditFilter.event) qy = qy.eq('event_id', S.auditFilter.event);
+  const { data, error } = await qy;
+  auditLoading = false;
+  S.audit = error ? [] : data;
+  if (error) toast(errText(error), 1);
+  if (S.view === 'teams') render();
+}
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync' };
+const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
+function auditWhat(a) {
+  const [ent, op] = a.action.split('.'), d = a.details || {};
+  let name = '';
+  if (a.event_id) name = S.events.find((e) => e.event_id === a.event_id)?.title || '';
+  if (ent === 'profile') name = S.people[a.entity_id] || d.email || '';
+  if (ent === 'team') name = S.teams[a.entity_id]?.name || d.name?.new || d.name || '';
+  if (ent === 'request' && !name) name = d.proposed_title?.new || d.proposed_title || '';
+  return (ENTITY[ent] || ent) + ' ' + (VERB[op] || op) + (name ? ': ' + name : '');
+}
+function auditDetails(a) {
+  const d = { ...(a.details || {}) }, prev = d.preview; delete d.preview;
+  for (const k of ['assigned_request_id', 'updated_by', 'created_by', 'submitted_by', 'decided_by', 'assigned_at', 'user_id', 'created_at']) delete d[k]; // internal IDs and times
+  const TEAMCOLS = ['team_id', 'assigned_team_id', 'preview_team_id', 'proposed_by_team_id'];
+  const show = (v, k) => (v === null || v === undefined || v === '' ? '–' : TEAMCOLS.includes(k) ? teamName(v) || String(v)
+    : (k === 'role' || k === 'preview_role') ? ROLELABEL[v] || v : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const label = (k) => k.replace(/_id$/, '').replace(/_/g, ' ');
+  let txt;
+  if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
+    .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
+  else txt = ['status', 'outcome', 'role', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
+  if (prev) txt = '[In preview as ' + (prev.role === 'team_lead' ? 'team lead of ' + teamName(prev.team_id) : 'viewer') + '] ' + txt;
+  return txt.length > 220 ? txt.slice(0, 220) + '…' : txt;
+}
+function auditSection() {
+  const userSel = h('select', { 'aria-label': 'Filter by person', onchange: (e) => { S.auditFilter.user = e.target.value; S.audit = null; render(); } },
+    h('option', { value: '' }, 'Everyone'), S.users.map((u) => h('option', { value: u.user_id, selected: S.auditFilter.user === u.user_id || null }, u.full_name || u.email)));
+  const evSel = h('select', { 'aria-label': 'Filter by event', onchange: (e) => { S.auditFilter.event = e.target.value; S.audit = null; render(); } },
+    h('option', { value: '' }, 'All events'), [...S.events].sort((a, b) => (a.start_date < b.start_date ? 1 : -1)).map((e) => h('option', { value: e.event_id, selected: S.auditFilter.event === e.event_id || null }, fd(e.start_date) + ' · ' + e.title)));
+  const list = S.audit;
+  return h('section', { style: 'margin-top:28px' }, h('h3', {}, 'Change history'),
+    h('div', { class: 'f2', style: 'max-width:720px;margin-bottom:10px' }, field('Who', userSel), field('Event', evSel)),
+    list === null ? h('p', { class: 'mut' }, 'Loading…') : !list.length ? h('div', { class: 'empty' }, 'No changes match.') :
+      h('div', { class: 'scroll' }, h('table', { class: 'stack' },
+        h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Details'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, list.slice(0, S.auditMore ? 100 : 25).map((a) => h('tr', {},
+          h('td', { 'data-l': 'When' }, when(a.created_at)), h('td', { 'data-l': 'Who' }, a.actor_id ? S.people[a.actor_id] || 'Someone' : 'System'),
+          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
+    list && list.length > 25 && !S.auditMore ? h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => { S.auditMore = true; render(); } }, 'Show more (' + list.length + ')')) : null,
+    list && list.length === 100 && S.auditMore ? h('p', { class: 'small mut' }, 'Showing the latest 100 changes. Filter by person or event to see older ones.') : null);
 }
 
 // ------------------------------------------------------------------ requests (UC 04 to UC 07, FR-20 to FR-29)
