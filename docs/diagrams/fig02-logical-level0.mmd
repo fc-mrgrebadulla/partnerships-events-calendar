@@ -25,6 +25,7 @@ flowchart LR
   D9[("D9 Pre-assignments")]:::store
   D10[("D10 Team Contacts")]:::store
   D11[("D11 Event Invites")]:::store
+  D12[("D12 Event Finds")]:::store
   E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment, Account manager list" --> P1
   E2 -- "Sign-in details, Tutorial progress, Account manager list" --> P1
   E3 -- "Sign-in details, Tutorial progress" --> P1
@@ -41,7 +42,7 @@ flowchart LR
   P1 -- "Pre-assignment" --> D9
   D9 -- "Pre-assignment" --> P1
   D8 -- "Audit entry" --> P1
-  E1 -- "Event details, Visibility setting, Test clear-out request" --> P2
+  E1 -- "Event details, Visibility setting, Test clear-out request, Find decision" --> P2
   D3 -- "Event record" --> P2
   P2 -- "Event record" --> D3
   D4 -- "Request record" --> P2
@@ -54,6 +55,7 @@ flowchart LR
   P2 -- "Calendar view" --> E1
   P2 -- "Calendar view" --> E2
   P2 -- "Published calendar view" --> E3
+  P2 -- "New finds list" --> E1
   E2 -- "Join request, Event proposal, Request change" --> P3
   D1 -- "Profile" --> P3
   D3 -- "Event record" --> P3
@@ -84,7 +86,11 @@ flowchart LR
   P5 -- "Ops status" --> E1
   D3 -- "Event record" --> P6
   P6 -- "Event listing, Event invite" --> E5
-  E5 -- "Calendar entry ID, Invite result" --> P6
+  E5 -- "Calendar entry ID, Invite result, Calendar entries" --> P6
+  P6 -- "Find" --> D12
+  D12 -- "Find" --> P6
+  D12 -- "Find" --> P2
+  P2 -- "Find" --> D12
   E1 -- "Invite request" --> P6
   P6 -- "Invite status" --> E1
   P1 -- "Account manager" --> D10

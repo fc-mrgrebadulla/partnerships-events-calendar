@@ -67,6 +67,14 @@ erDiagram
     invite_status status
     uuid sent_by FK
   }
+  event_finds {
+    uuid find_id PK
+    varchar gcal_event_id
+    date start_date
+    find_status status
+    uuid event_id FK
+    uuid decided_by FK
+  }
   audit_log {
     bigint audit_id PK
     uuid actor_id FK
@@ -84,6 +92,8 @@ erDiagram
   profiles |o--o{ team_contacts : "adds"
   events ||--o{ event_invites : "has invites"
   profiles |o--o{ event_invites : "sends"
+  events |o--o{ event_finds : "published as"
+  profiles |o--o{ event_finds : "decides"
   profiles |o--o{ pre_assignments : "adds"
   teams |o--o{ events : "is assigned"
   teams |o--o{ events : "proposed"

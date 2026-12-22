@@ -11,11 +11,13 @@ flowchart LR
   P23("2.3 Set Partnerships Visibility"):::proc
   P24("2.4 Display and Filter Calendar"):::proc
   P25("2.5 Clear Test Entries"):::proc
+  P26("2.6 Review New Finds"):::proc
   D3[("D3 Events")]:::store
   D4[("D4 Requests")]:::store
   D5[("D5 Decisions")]:::store
   D6[("D6 Event Ops")]:::store
   D8[("D8 Audit Log")]:::store
+  D12[("D12 Event Finds")]:::store
   E1 -- "Event details" --> P21
   P21 -- "Event record" --> D3
   P21 -- "Audit entry" --> D8
@@ -43,3 +45,9 @@ flowchart LR
   P25 -- "Decision record" --> D5
   P25 -- "Ops record" --> D6
   P25 -- "Audit entry" --> D8
+  D12 -- "Find" --> P26
+  E1 -- "Find decision" --> P26
+  P26 -- "New finds list" --> E1
+  P26 -- "Event record" --> D3
+  P26 -- "Find" --> D12
+  P26 -- "Audit entry" --> D8

@@ -11,11 +11,13 @@ flowchart TB
   P64("6.4 Save sync result"):::proc
   P65("6.5 Queue invites"):::proc
   P66("6.6 Send invites"):::proc
+  P67("6.7 Import calendar entries"):::proc
   D1[("D1 profiles")]:::store
   D3[("D3 events")]:::store
   D8[("D8 audit_log")]:::store
   D10[("D10 team_contacts")]:::store
   D11[("D11 event_invites")]:::store
+  D12[("D12 event_finds")]:::store
   D3 -- "Event record" --> P61
   P61 -- "Events to publish" --> P62
   P62 -- "Calendar action" --> P63
@@ -36,3 +38,7 @@ flowchart TB
   E5 -- "Invite result" --> P66
   P66 -- "Invite" --> D11
   P66 -- "Audit entry" --> D8
+  E5 -- "Calendar entries" --> P67
+  D12 -- "Find" --> P67
+  P67 -- "Find" --> D12
+  P67 -- "Audit entry" --> D8
