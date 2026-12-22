@@ -5,6 +5,9 @@
  * which events changed (gcal_feed), writes them to the Metro Manila or Regional Google Calendar, then reports
  * each result back (gcal_report). The database decides what to publish; this script only does what it is told.
  *
+ * Invites (CR-03, UC 17): guests an admin invites are added to the event's entry, and Google emails them. Guests whose
+ * team was dropped, or whose event was cancelled, are taken off and Google sends the cancellations.
+ *
  * New finds (CR-05, UC 18): it then reads the upcoming entries in both calendars that it did not create, such as
  * events added by hand or by the events scout, and sends them to the database (gcal_import) for admins to review.
  *
@@ -78,10 +81,16 @@ function stopSync() {
 function syncEvent_(c, e) {
   var base = { kind: 'event', event_id: e.event_id, seen: e.updated_at, title: e.title };
   var action = !e.publish ? 'remove' : e.gcal_event_id ? 'update' : 'create';
+  var g = e.guests || [], add = g.filter(function (x) { return x.status === 'queued'; }), rem = g.filter(function (x) { return x.status === 'removing'; });
+  var keep = g.filter(function (x) { return x.status === 'queued' || x.status === 'sent'; });
+  var guests = function (ok, err) { // what happened to each invite that was waiting (CR-03)
+    return add.map(function (x) { return { email: x.email, result: ok ? (e.publish ? 'added' : 'removed') : 'failed', error: err }; })
+      .concat(rem.map(function (x) { return { email: x.email, result: ok ? 'removed' : 'failed', error: err }; }));
+  };
   try {
     if (!e.publish) { // Partnerships-only, cancelled or a test entry (FR-44)
       if (e.gcal_event_id) remove_(calId_(c, e.gcal_calendar), e.gcal_event_id);
-      return merge_(base, { action: 'remove', ok: true, calendar: e.gcal_calendar });
+      return merge_(base, { action: 'remove', ok: true, calendar: e.gcal_calendar, guests: guests(true) });
     }
     var cal = calId_(c, e.target), body = entry_(c, e), id = e.gcal_event_id;
     if (id && e.gcal_calendar && e.gcal_calendar !== e.target) { // region moved to the other calendar
@@ -91,16 +100,19 @@ function syncEvent_(c, e) {
     if (!id) id = findTagged_(cal, e.event_id); // an entry made by an earlier run whose report was lost
     if (id) {
       try {
+        if (add.length || rem.length) body.attendees = mergeGuests_(Calendar.Events.get(cal, id).attendees, keep, rem);
         Calendar.Events.patch(body, cal, id, { sendUpdates: 'all' });
-        return merge_(base, { action: 'update', ok: true, calendar: e.target, gcal_event_id: id });
+        return merge_(base, { action: 'update', ok: true, calendar: e.target, gcal_event_id: id, guests: guests(true) });
       } catch (err) {
         if (!gone_(err)) throw err; // deleted by hand in Google Calendar: make it again
       }
     }
+    body.attendees = mergeGuests_([], keep, []);
+    if (!body.attendees.length) delete body.attendees;
     var made = Calendar.Events.insert(body, cal, { sendUpdates: 'all' });
-    return merge_(base, { action: 'create', ok: true, calendar: e.target, gcal_event_id: made.id });
+    return merge_(base, { action: 'create', ok: true, calendar: e.target, gcal_event_id: made.id, guests: guests(true) });
   } catch (err) {
-    return merge_(base, { action: action, ok: false, calendar: e.target, error: msg_(err) });
+    return merge_(base, { action: action, ok: false, calendar: e.target, error: msg_(err), guests: guests(false, msg_(err)) });
   }
 }
 
@@ -142,6 +154,16 @@ function entry_(c, e) {
     body.end = { date: addDays_(end, 1) }; // all-day end dates are exclusive
   }
   return body;
+}
+
+/** The entry's guest list: guests added by hand stay, guests being removed go, invited guests are added once. */
+function mergeGuests_(current, keep, remove) {
+  var low = function (x) { return String(x || '').toLowerCase(); };
+  var gone = {}; remove.forEach(function (x) { gone[low(x.email)] = 1; });
+  var list = (current || []).filter(function (a) { return !gone[low(a.email)]; });
+  var have = {}; list.forEach(function (a) { have[low(a.email)] = 1; });
+  keep.forEach(function (x) { if (!have[low(x.email)]) list.push(x.name ? { email: x.email, displayName: x.name } : { email: x.email }); });
+  return list;
 }
 
 // ---------------------------------------------------------------- new finds (CR-05)

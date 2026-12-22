@@ -75,7 +75,7 @@ async function loadProfile() {
 async function loadAll() {
   const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
   // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
-  const [teams, events, creqs, reqs, decs, people, ops, photos, pre, sync, finds] = await Promise.all([
+  const [teams, events, creqs, reqs, decs, people, ops, photos, pre, sync, finds, contacts, invites] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
     viewer ? none : sb.rpc('calendar_requests'),
@@ -88,10 +88,14 @@ async function loadAll() {
     role() === 'admin' ? sb.from('audit_log').select('entity_id, action, outcome, details, created_at').eq('entity_type', 'calendar_sync')
       .neq('action', 'calendar_sync.retry').order('created_at', { ascending: false }).limit(1000) : none,
     role() === 'admin' ? sb.from('event_finds').select('*').order('start_date') : none,
+    viewer ? none : sb.from('team_contacts').select('*').order('name', { nullsFirst: false }),
+    role() === 'admin' ? sb.from('event_invites').select('*').order('requested_at') : none,
   ]);
   for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
   S.pre = pre.error ? [] : pre.data || []; // empty until migration 5 is run
   S.finds = finds.error ? [] : finds.data || []; // empty until migration 7 is run (CR-05)
+  S.contacts = contacts.error ? [] : contacts.data || []; // empty until migration 8 is run (CR-03)
+  S.invites = invites.error ? [] : invites.data || [];
   S.sync = {}; // latest calendar sync result per event (CR-04)
   for (const a of sync.error ? [] : sync.data || []) if (!S.sync[a.entity_id]) S.sync[a.entity_id] = a;
   S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
@@ -123,7 +127,7 @@ function subscribe() {
   if (channel) return;
   // Live updates (NFR-19): any change the user may see triggers a quiet reload.
   channel = sb.channel('calendar-changes');
-  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams', 'pre_assignments', 'event_finds']) {
+  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams', 'pre_assignments', 'event_finds', 'team_contacts', 'event_invites']) {
     channel.on('postgres_changes', { event: '*', schema: 'public', table }, scheduleReload);
   }
   channel.subscribe();
@@ -314,6 +318,7 @@ function viewMy() {
       h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event')),
     h('p', { class: 'small mut' }, 'Only your team and Partnerships see these.'),
     packs.length ? packs.map(packCard) : h('div', { class: 'empty' }, 'When Partnerships approves your team for an event, its pack appears here.'),
+    h('section', { style: 'margin-top:24px' }, amSection(myTeam(), 'Your account managers get Google Calendar invites when Partnerships sends them for your team\'s events. They do not need to sign in.')),
     h('section', { style: 'margin-top:24px' }, h('h3', {}, 'Your team’s requests'),
     mine.length ? h('ol', { class: 'q' }, mine.map((r) => {
       const ev = evOf(r), title = r.kind === 'join' ? ev?.title : r.proposed_title, dates = r.kind === 'join' ? ev && fdr(ev.start_date, ev.end_date) : fdr(r.proposed_start, r.proposed_end);
@@ -522,6 +527,7 @@ function eventBody(e) {
   if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
   if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
   const mine = myReqFor(e), past = (e.end_date || e.start_date) < today;
+  if (isAdmin() && e.assigned_team_id) out.push(inviteBox(e));
   if (isAdmin()) out.push(h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => eventForm({ event: e }) }, 'Edit event'),
     e.status === 'cancelled' ? h('button', { type: 'button', onclick: () => setCancelled(e, false) }, 'Reopen')
       : h('button', { type: 'button', class: 'warn', onclick: () => setCancelled(e, true) }, 'Mark cancelled')), pshipBox(e, q), gcalBox(e));
@@ -628,6 +634,92 @@ async function clearTests() {
   S.sel = null;
   toast('Cleared ' + data.events_deleted + ' test events and ' + data.proposals_deleted + ' test proposals.');
   await refresh().catch((x) => toast(errText(x), 1));
+}
+
+// ------------------------------------------------------------------ account managers and invites (CR-03, UC 17, FR-54 to FR-57)
+function amSection(teamId, intro) {
+  const list = (S.contacts || []).filter((c) => c.team_id === teamId);
+  return h('div', { class: 'am' }, h('div', { class: 'hd2' }, h('h4', {}, 'Account managers (' + list.length + ')'),
+      h('button', { type: 'button', class: 'linkish', 'aria-label': 'Add an account manager to ' + teamName(teamId), onclick: () => amForm(teamId) }, 'Add')),
+    intro ? h('p', { class: 'small mut', style: 'margin:0 0 6px' }, intro) : null,
+    list.length ? list.map((c) => h('div', { class: 'urow' }, h('div', { class: 'who2' }, h('b', {}, c.name || c.email), h('span', { class: 'small mut' }, c.name ? c.email : '')),
+      h('button', { type: 'button', class: 'linkish', 'aria-label': 'Change ' + c.email, onclick: () => amForm(teamId, c) }, 'Change'),
+      h('button', { type: 'button', class: 'linkish', 'aria-label': 'Remove ' + c.email, onclick: () => amRemove(c) }, 'Remove')))
+      : h('p', { class: 'small mut', style: 'margin:0' }, 'No account managers yet.'));
+}
+function amForm(teamId, c) {
+  const name = h('input', { value: c?.name || '', maxlength: 80, placeholder: 'Full name (optional)' });
+  const email = h('input', { type: 'email', value: c?.email || '', maxlength: 254, required: true, placeholder: 'name@firstcircle.com', autocomplete: 'off' });
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), save = h('button', { type: 'submit', class: 'pri' }, c ? 'Save' : 'Add');
+  const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; };
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
+    ev.preventDefault(); err.hidden = true;
+    const row = { name: name.value.trim() || null, email: email.value.trim().toLowerCase() };
+    if (!/^[a-z0-9._%+-]+@firstcircle\.com$/.test(row.email)) return fail('Enter a @firstcircle.com email.');
+    if ((S.contacts || []).some((x) => x.team_id === teamId && x.email === row.email && x.contact_id !== c?.contact_id)) return fail('This person is already on the list.');
+    save.disabled = true;
+    const { error } = c ? await sb.from('team_contacts').update(row).eq('contact_id', c.contact_id) : await sb.from('team_contacts').insert({ ...row, team_id: teamId });
+    if (error) return fail(errText(error));
+    $('#dlg').close(); toast(c ? 'Saved.' : 'Added to ' + teamName(teamId) + '.');
+    await refresh().catch((x) => toast(errText(x), 1));
+  } },
+    h('p', { class: 'mut', style: 'margin:0' }, teamName(teamId) + '. Account managers can get Google Calendar invites for the team\'s events. They do not need to sign in.'),
+    field('Name', name), field('Email', email), err,
+    h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg(c ? 'Change account manager' : 'Add an account manager', [form]); dlgRedraw = null; email.focus();
+}
+async function amRemove(c) {
+  if (!confirm('Remove ' + (c.name || c.email) + ' from ' + teamName(c.team_id) + '? Invites already sent are not cancelled.')) return;
+  const { error } = await sb.from('team_contacts').delete().eq('contact_id', c.contact_id);
+  if (error) return toast(errText(error), 1);
+  toast('Removed.'); await refresh().catch((x) => toast(errText(x), 1));
+}
+const INVITE = { queued: ['Queued', 's-pending'], sent: ['Sent', 's-open'], failed: ['Failed', 's-proposed'], removing: ['Being removed', 's-pending'], removed: ['Removed', 's-assigned'] };
+function inviteBox(e) {
+  const list = (S.invites || []).filter((i) => i.event_id === e.event_id && (i.team_id === e.assigned_team_id || i.status !== 'removed'));
+  const can = e.status === 'open' && !e.partnerships_only && !e.is_test, inCal = !!e.gcal_event_id;
+  const active = list.filter((i) => ['queued', 'sent'].includes(i.status));
+  return h('div', { class: 'card invites' }, h('div', { class: 'hd2' }, h('b', {}, 'Calendar invites'),
+      can && inCal ? h('button', { type: 'button', onclick: () => inviteForm(e) }, active.length ? 'Send again' : 'Send invites') : null),
+    !can ? h('p', { class: 'small mut', style: 'margin:0' }, e.is_test ? 'Test entries never send invites.' : 'This event does not send invites.')
+      : !inCal ? h('p', { class: 'small mut', style: 'margin:0' }, 'Available once the event is in the shared calendar. The sync runs every 5 minutes.') : null,
+    list.length ? list.map((i) => h('div', { class: 'urow' }, h('div', { class: 'who2' }, h('b', {}, i.name || i.email),
+        h('span', { class: 'small mut' }, (i.name ? i.email + ' · ' : '') + (i.recipient === 'team_lead' ? 'Team lead' : 'Account manager') + ' · sent by ' + (S.people[i.sent_by] || 'an admin') + ', ' + when(i.requested_at)
+          + (i.error && i.status === 'failed' ? ' · ' + i.error : ''))),
+      h('span', { class: 'chip ' + INVITE[i.status][1] }, INVITE[i.status][0])))
+      : can && inCal ? h('p', { class: 'small mut', style: 'margin:0' }, 'No invites sent yet.') : null);
+}
+function inviteForm(e) {
+  const done = new Set((S.invites || []).filter((i) => i.event_id === e.event_id && ['queued', 'sent'].includes(i.status)).map((i) => i.email));
+  const ams = (S.contacts || []).filter((c) => c.team_id === e.assigned_team_id).map((c) => ({ email: c.email, name: c.name }));
+  const leads = S.users.filter((u) => u.role === 'team_lead' && u.team_id === e.assigned_team_id).map((u) => ({ email: u.email.toLowerCase(), name: u.full_name }));
+  const boxes = [];
+  const group = (title, people, empty) => {
+    const items = people.map((x) => { const cb = h('input', { type: 'checkbox', checked: true, disabled: done.has(x.email) || null }); cb.dataset.email = x.email; if (!done.has(x.email)) boxes.push(cb);
+      return h('label', { class: 'pick' }, cb, h('span', {}, (x.name || x.email) + (x.name ? ' · ' + x.email : '') + (done.has(x.email) ? ' (invited)' : ''))); });
+    const mine = items.map((l) => l.querySelector('input')).filter((cb) => !cb.disabled);
+    return h('fieldset', {}, h('legend', {}, title), mine.length > 1 ? h('div', { class: 'acts', style: 'margin:0 0 4px' },
+        h('button', { type: 'button', class: 'linkish', onclick: () => mine.forEach((cb) => { cb.checked = true; }) }, 'All'),
+        h('button', { type: 'button', class: 'linkish', onclick: () => mine.forEach((cb) => { cb.checked = false; }) }, 'None')) : null,
+      items.length ? items : h('p', { class: 'small mut', style: 'margin:0' }, empty));
+  };
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' }), send = h('button', { type: 'submit', class: 'pri' }, 'Send');
+  const form = h('form', { class: 'dlg', style: 'padding:0', onsubmit: async (ev) => {
+    ev.preventDefault(); err.hidden = true;
+    const emails = boxes.filter((cb) => cb.checked).map((cb) => cb.dataset.email);
+    if (!emails.length) { err.textContent = 'Tick at least one person.'; err.hidden = false; return; }
+    send.disabled = true;
+    const { data, error } = await sb.rpc('send_invites', { p_event_id: e.event_id, p_emails: emails });
+    if (error) { err.textContent = errText(error); err.hidden = false; send.disabled = false; return; }
+    $('#dlg').close(); toast(data + ' invite' + (data === 1 ? '' : 's') + ' queued. Google emails them within 5 minutes.');
+    await refresh().catch((x) => toast(errText(x), 1));
+  } },
+    h('p', { class: 'mut', style: 'margin:0' }, e.title + ' · ' + fdr(e.start_date, e.end_date) + ' · ' + teamName(e.assigned_team_id)),
+    group('Account managers', ams, 'No account managers yet. Add them on the Teams page.'),
+    group('Team lead', leads, 'This team has no team lead yet.'),
+    h('p', { class: 'small mut', style: 'margin:0' }, 'They are added as guests to the event in the ' + CALNAME[e.gcal_calendar] + ' calendar. Guests cannot see each other.'),
+    err, h('div', { class: 'acts' }, boxes.length ? send : null, h('button', { type: 'button', onclick: () => $('#dlg').close() }, boxes.length ? 'Cancel' : 'Close')));
+  showDlg('Send invites', [form]); dlgRedraw = null;
 }
 
 // ------------------------------------------------------------------ New finds from the shared calendars (CR-05, UC 18, FR-58 to FR-61)
@@ -944,7 +1036,8 @@ function viewTeams() {
           h('div', { class: 'small mut' }, leads.length + ' team lead' + (leads.length === 1 ? '' : 's') + ' · ' + upcoming(t.team_id) + ' upcoming event' + (upcoming(t.team_id) === 1 ? '' : 's')),
           leads.map(row),
           S.pre.filter((x) => x.role === 'team_lead' && x.team_id === t.team_id).map((x) => h('div', { class: 'urow' },
-            h('div', { class: 'who2' }, h('b', {}, x.email), h('span', { class: 'small mut' }, 'Pre-assigned · not signed in yet')), h('span', { class: 'chip s-pending' }, 'Pending')))); }),
+            h('div', { class: 'who2' }, h('b', {}, x.email), h('span', { class: 'small mut' }, 'Pre-assigned · not signed in yet')), h('span', { class: 'chip s-pending' }, 'Pending'))),
+          amSection(t.team_id)); }),
       h('div', { class: 'card' }, h('h3', {}, 'Viewers (' + viewers.length + ')'), viewers.length ? viewers.map(row) : h('p', { class: 'small mut' }, q ? 'No match.' : 'No viewers yet.'))),
     auditSection()];
 }
@@ -1074,7 +1167,7 @@ async function loadAudit() {
   if (error) toast(errText(error), 1);
   if (S.view === 'teams') render();
 }
-const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find' };
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find', team_contact: 'Account manager', event_invite: 'Invite' };
 const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
 function auditWhat(a) {
   const [ent, op] = a.action.split('.'), d = a.details || {};
@@ -1084,6 +1177,15 @@ function auditWhat(a) {
   if (ent === 'team') name = S.teams[a.entity_id]?.name || d.name?.new || d.name || '';
   if (ent === 'pre_assignment') { name = d.email || ''; if (op === 'delete' && !a.actor_id) return 'Pre-assignment used at first sign-in' + (name ? ': ' + name : ''); }
   if (ent === 'request' && !name) name = d.proposed_title?.new || d.proposed_title || '';
+  if (ent === 'team_contact') {
+    const em = d.email?.new || d.email || '', tn = teamName(d.team_id) || '';
+    return 'Account manager ' + (op === 'insert' ? 'added' : op === 'delete' ? 'removed' : 'changed') + (em ? ': ' + em : '') + (tn ? ' (' + tn + ')' : '');
+  }
+  if (ent === 'event_invite') {
+    const st = op === 'insert' ? 'queued' : d.status?.new, em = d.email || '';
+    const w = { queued: 'Invite queued', sent: 'Invite sent', failed: 'Invite failed', removing: 'Invite being removed', removed: 'Invite removed' }[st] || 'Invite changed';
+    return w + (em ? ': ' + em : '') + (name ? ' · ' + name : '');
+  }
   if (ent === 'event_find') {
     const f = (S.finds || []).find((x) => x.find_id === a.entity_id), t = d.title?.new || d.title || f?.title || '';
     const st = d.status?.new;
@@ -1102,6 +1204,10 @@ function auditWhat(a) {
 function auditDetails(a) {
   const d = { ...(a.details || {}) }, prev = d.preview; delete d.preview;
   for (const k of ['assigned_request_id', 'updated_by', 'created_by', 'submitted_by', 'decided_by', 'assigned_at', 'user_id', 'created_at']) delete d[k]; // internal IDs and times
+  if (a.entity_type === 'event_invite' || a.entity_type === 'team_contact') {
+    if (d.error?.new) return 'Error: ' + d.error.new;
+    for (const k of ['event_id', 'sent_by', 'added_by', 'requested_at', 'sent_at', 'invite_id', 'contact_id', 'team_id', 'email', 'status', 'error', 'recipient', 'updated_at']) delete d[k];
+  }
   if (a.entity_type === 'event_find') for (const k of ['event_id', 'decided_at', 'gcal_updated_at', 'found_at', 'notes', 'find_id', 'gcal_event_id']) delete d[k];
   const TEAMCOLS = ['team_id', 'assigned_team_id', 'preview_team_id', 'proposed_by_team_id'];
   const show = (v, k) => (v === null || v === undefined || v === '' ? '–' : TEAMCOLS.includes(k) ? teamName(v) || String(v)
@@ -1272,13 +1378,13 @@ function tourSteps() {
   ];
   if (isTL()) s.push(
     { view: 'calendar', sel: '.ph button.pri', title: 'Propose an event', body: 'Found an event that is not on the calendar? Propose it. Partnerships approves or declines each part.' },
-    { view: 'my', sel: '#main', title: 'My team', body: 'Event packs for your team’s events: what was approved, the brief, the QR intake form and photo upload. Below them, your team’s requests, where you can resubmit or withdraw.' });
+    { view: 'my', sel: '#main', title: 'My team', body: 'Event packs for your team’s events: what was approved, the brief, the QR intake form and photo upload. Below them, your account managers, who can get calendar invites, and your team’s requests.' });
   if (isAdmin()) s.push(
     { view: 'calendar', sel: '.ph button.pri', title: 'Add an event', body: 'Add events here. Open any event to edit it, mark it cancelled or reopen it. Published events go to the shared Google Calendars within 5 minutes.' },
     { view: 'finds', sel: '#main', title: 'New finds', body: 'Events found in the shared Google Calendars that are not in the app yet. Review and publish them, or dismiss them.' },
     { view: 'approvals', sel: '#main', title: 'Approvals', body: 'Waiting requests by event date. Approve all or part of a request, send it back with a note, or decline. Teams asking to drop and late events show here too.' },
     { view: 'ops', sel: '#main', title: 'Event ops', body: 'A checklist for each approved event, plus the QR intake link and the brief that the team sees in its pack.' },
-    { view: 'teams', sel: '#main', title: 'Teams and people', body: 'Change roles and teams, pre-assign team leads and admins by email, and read the change history.' },
+    { view: 'teams', sel: '#main', title: 'Teams and people', body: 'Change roles and teams, pre-assign team leads and admins by email, keep each team’s account managers, and read the change history.' },
     { view: 'calendar', sel: '.who', title: 'Preview as another role', body: 'Preview as… shows the app exactly as a team lead or viewer sees it.' });
   s.push({ view: S.view === 'calendar' ? null : 'calendar', sel: '#replay', title: 'That’s it', body: 'Replay this tour any time with Replay tutorial.' });
   return s;

@@ -159,3 +159,10 @@ button.linkish{border:0;background:none;color:var(--open);min-height:32px;paddin
 .find .hd{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start}
 .find .hd b{overflow-wrap:anywhere}
 .find details summary{cursor:pointer;color:var(--teal)}
+/* account managers and invites (CR-03) */
+.am{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.am h4{margin:0;font-size:14px;color:var(--ink)}
+.invites{display:grid;gap:6px}
+label.pick{display:flex;gap:8px;align-items:flex-start;font-weight:500}
+label.pick input{width:auto;min-height:0;margin-top:3px}
+label.pick span{overflow-wrap:anywhere}

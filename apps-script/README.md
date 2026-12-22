@@ -8,6 +8,9 @@ that installs it, so that account must be able to **make changes to events** in 
 - Partnerships-only, cancelled, test and deleted events are removed from the calendars, or never added.
 - Each entry has the title, dates, time, venue, region and a link back to the event. Never queues, asks or amounts.
 - Every sync is in the web app's change history (Teams page). A failed sync shows on the event with **Retry sync**.
+- **Invites (CR-03):** when an admin sends invites from an event, the next run adds the chosen account managers and
+  team lead as guests to the event's entry, and Google emails the invites. If the team is dropped or the event is
+  cancelled, the guests are taken off and Google sends cancellations. Guests added by hand in Google Calendar stay.
 - **New finds (CR-05):** each run also reads the upcoming entries in both calendars that the script did not create,
   such as events added by hand or by the events scout, and lists them on the web app's **New finds** page.
   Publishing a find takes over its entry, so it never shows twice. Entries also carry the event's notes.
