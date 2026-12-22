@@ -286,6 +286,7 @@ function render() {
         icon(k), h('span', {}, l), n ? h('span', { class: 'n' }, String(n)) : null))),
       h('div', { class: 'who' }, h('span', { class: 'chip' }, roleChip()), h('span', { class: 'small' }, S.profile.full_name || S.profile.email),
         realAdmin() && !previewing() ? h('button', { type: 'button', onclick: previewForm }, 'Preview as…') : null,
+        h('button', { type: 'button', id: 'replay', onclick: () => startTour() }, 'Replay tutorial'),
         h('button', { type: 'button', onclick: signOut }, 'Sign out')),
       h('div', { class: 'version' }, 'Test Build Version ' + APP_VERSION)),
     h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
@@ -1089,6 +1090,75 @@ function dayList(ds) {
     : h('p', { class: 'mut' }, 'No events yet.')].filter(Boolean));
 }
 
+// ------------------------------------------------------------------ guided tutorial (UC 02, FR-08, FR-09)
+// Each step can open a page, then highlights one part of it. Steps depend on the role being used (a preview uses the previewed role).
+function tourSteps() {
+  const s = [
+    { title: 'Welcome', body: 'This short tour shows the pages and actions you can use. It takes about a minute. You can skip it now and replay it any time from the menu.' },
+    { view: 'calendar', sel: '#tabs', title: 'Your pages', body: isAdmin() ? 'Calendar for everyone, Approvals to decide on requests, Event ops to prepare approved events, and Teams to manage people.' : isTL() ? 'Calendar shows every event. My team holds your event packs and your team’s requests.' : 'Calendar shows every published event and who has it.' },
+    { view: 'calendar', sel: '.keys', title: 'Filter by status', body: 'Show only open events, pending ones with a queue, or those already assigned.' + (isTL() ? ' My team shows only events your team is part of.' : '') },
+    { view: 'calendar', sel: '#region', title: 'Filter by region', body: 'Pick Metro Manila, a regional area, all regional events, or online events.' },
+    { view: 'calendar', sel: '.calcard', title: 'Month view', body: 'Click an event to see its details. Click a day to see all of its events. Use the arrows or Today to move between months.' },
+    { view: 'calendar', sel: '#panel', title: 'Event details', body: isTL() ? 'Shows the status, the queue and who has the event. On an open event, click Request this event: up to 3 teams can queue, first come, first served.' : isAdmin() ? 'Shows the status, the full queue with every team’s asks, and buttons to decide, drop a team or keep the event for Partnerships.' : 'Shows the date, venue, status and who has the event.' },
+    { view: 'calendar', sel: '.agenda', title: 'Coming up', body: 'Every event in the next 12 months, grouped by month.' },
+  ];
+  if (isTL()) s.push(
+    { view: 'calendar', sel: '.ph button.pri', title: 'Propose an event', body: 'Found an event that is not on the calendar? Propose it. Partnerships approves or declines each part.' },
+    { view: 'my', sel: '#main', title: 'My team', body: 'Event packs for your team’s events: what was approved, the brief, the QR intake form and photo upload. Below them, your team’s requests, where you can resubmit or withdraw.' });
+  if (isAdmin()) s.push(
+    { view: 'approvals', sel: '#main', title: 'Approvals', body: 'Waiting requests by event date. Approve all or part of a request, send it back with a note, or decline. Teams asking to drop and late events show here too.' },
+    { view: 'ops', sel: '#main', title: 'Event ops', body: 'A checklist for each approved event, plus the QR intake link and the brief that the team sees in its pack.' },
+    { view: 'teams', sel: '#main', title: 'Teams and people', body: 'Change roles and teams, pre-assign team leads and admins by email, and read the change history.' },
+    { view: 'calendar', sel: '.who', title: 'Preview as another role', body: 'Preview as… shows the app exactly as a team lead or viewer sees it.' });
+  s.push({ view: S.view === 'calendar' ? null : 'calendar', sel: '#replay', title: 'That’s it', body: 'Replay this tour any time with Replay tutorial.' });
+  return s;
+}
+let tour = null;
+function startTour() {
+  if ($('#dlg').open) $('#dlg').close();
+  tour = { steps: tourSteps(), i: 0 };
+  drawTour();
+}
+async function endTour() {
+  tour = null; document.querySelector('.tour')?.remove(); removeEventListener('resize', drawTour);
+  if (S.profile && !S.profile.tutorial_completed) {
+    S.profile.tutorial_completed = true; // FR-09: remember it, so it does not start again
+    await sb.from('profiles').update({ tutorial_completed: true, tutorial_completed_at: new Date().toISOString() }).eq('user_id', S.session.user.id);
+  }
+}
+function drawTour() {
+  if (!tour) return;
+  const st = tour.steps[tour.i], last = tour.i === tour.steps.length - 1;
+  if (st.view && S.view !== st.view) { location.hash = '#' + st.view; setTimeout(drawTour, 350); return; } // the page re-renders, then the step is drawn
+  document.querySelector('.tour')?.remove();
+  const target = st.sel ? document.querySelector(st.sel) : null;
+  if (target) target.scrollIntoView({ block: 'center' });
+  const card = h('div', { class: 'tour-card', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tour-t' },
+    h('div', { class: 'small mut' }, 'Step ' + (tour.i + 1) + ' of ' + tour.steps.length),
+    h('h2', { id: 'tour-t' }, st.title), h('p', {}, st.body),
+    h('div', { class: 'acts' },
+      tour.i ? h('button', { type: 'button', onclick: () => { tour.i--; drawTour(); } }, 'Back') : null,
+      h('button', { type: 'button', class: 'pri', onclick: () => { if (last) endTour(); else { tour.i++; drawTour(); } } }, last ? 'Done' : 'Next'),
+      last ? null : h('button', { type: 'button', class: 'linkish', onclick: endTour }, 'Skip tutorial')));
+  const spot = h('div', { class: 'tour-spot' + (target ? '' : ' none') });
+  const wrap = h('div', { class: 'tour', onkeydown: (e) => { if (e.key === 'Escape') endTour(); } }, spot, card);
+  document.body.append(wrap);
+  requestAnimationFrame(() => {
+    const W = innerWidth, H = innerHeight, cw = card.offsetWidth, ch = card.offsetHeight;
+    if (target) {
+      const r = target.getBoundingClientRect(), pad = 6;
+      const top = Math.max(4, r.top - pad), left = Math.max(4, r.left - pad), bottom = Math.min(H - 4, r.bottom + pad), right = Math.min(W - 4, r.right + pad);
+      Object.assign(spot.style, { top: top + 'px', left: left + 'px', width: right - left + 'px', height: bottom - top + 'px' });
+      // Card below the spotlight if it fits, else above, else at the bottom of the screen.
+      let y = bottom + 12; if (y + ch > H - 8) y = top - ch - 12; if (y < 8) y = H - ch - 12;
+      const x = Math.min(Math.max(12, left), W - cw - 12);
+      Object.assign(card.style, { top: y + 'px', left: x + 'px' });
+    } else Object.assign(card.style, { top: (H - ch) / 2 + 'px', left: (W - cw) / 2 + 'px' });
+    card.querySelector('button.pri').focus();
+  });
+  removeEventListener('resize', drawTour); addEventListener('resize', drawTour);
+}
+
 // ------------------------------------------------------------------ boot
 async function start(session) {
   S.session = session;
@@ -1098,6 +1168,8 @@ async function start(session) {
     if (S.profile) { await loadAll(); subscribe(); }
   } catch (e) { toast(errText(e), 1); }
   route();
+  // The tutorial starts on its own once per user (FR-08), never during a role preview.
+  if (S.profile && !S.profile.tutorial_completed && !previewing()) setTimeout(startTour, 400);
 }
 sb.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_IN' && !S.session) start(session);

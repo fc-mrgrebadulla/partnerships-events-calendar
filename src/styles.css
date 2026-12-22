@@ -143,3 +143,10 @@ button.linkish{border:0;background:none;color:var(--open);min-height:32px;paddin
 .who .small{overflow-wrap:anywhere;min-width:0}
 /* phones: menu wraps into rows so every page is visible (no hidden sideways scroll) */
 @media(max-width:820px){#tabs{flex-wrap:wrap;overflow:visible;gap:6px}#tabs a{flex:1 1 calc(50% - 6px);min-width:0}}
+/* guided tutorial (UC 02) */
+.tour{position:fixed;inset:0;z-index:60}
+.tour-spot{position:fixed;border-radius:12px;box-shadow:0 0 0 9999px rgba(2,44,59,.62);outline:3px solid var(--mine);transition:all .2s;pointer-events:none}
+.tour-spot.none{top:50%;left:50%;width:0;height:0;outline:0}
+.tour-card{position:fixed;width:min(360px,calc(100vw - 24px));background:var(--card);color:var(--ink);border-radius:16px;padding:16px 18px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+.tour-card h2{font-size:20px;margin:4px 0 6px}.tour-card p{margin:0;font-size:14px;line-height:1.5;color:var(--txt)}
+.tour-card .acts{align-items:center}
