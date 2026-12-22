@@ -25,6 +25,7 @@ flowchart LR
     U14(["UC 14 Manage users, roles and teams"]):::uc
     U15(["UC 15 Publish events to Google Calendars"]):::uc
     U16(["UC 16 Preview the app as another role"]):::uc
+    U17(["UC 17 Manage account managers and send invites"]):::uc
   end
   V --- U1
   V --- U2
@@ -41,7 +42,10 @@ flowchart LR
   A --- U12
   A --- U14
   A --- U16
+  A --- U17
+  T --- U17
   U9 -. "includes" .-> U15
   U10 -. "includes" .-> U15
   U15 --- G
+  U17 --- G
   style SYS fill:#F6F8F8,stroke:#66787C

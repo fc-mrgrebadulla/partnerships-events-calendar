@@ -13,7 +13,7 @@ flowchart LR
   P3("3.0 Request and proposal forms"):::proc
   P4("4.0 Approvals page (decide_request)"):::proc
   P5("5.0 Event ops and My team pages (Storage)"):::proc
-  P6("6.0 sync-google-calendar Edge Function"):::proc
+  P6("6.0 Apps Script calendar sync"):::proc
   D1[("D1 profiles")]:::store
   D2[("D2 teams")]:::store
   D3[("D3 events")]:::store
@@ -23,8 +23,10 @@ flowchart LR
   D7[("D7 event_photos")]:::store
   D8[("D8 audit_log")]:::store
   D9[("D9 pre_assignments")]:::store
-  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment" --> P1
-  E2 -- "Sign-in details, Tutorial progress" --> P1
+  D10[("D10 team_contacts")]:::store
+  D11[("D11 event_invites")]:::store
+  E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment, Account manager list" --> P1
+  E2 -- "Sign-in details, Tutorial progress, Account manager list" --> P1
   E3 -- "Sign-in details, Tutorial progress" --> P1
   P1 -- "Sign-in request" --> E4
   E4 -- "Identity confirmation" --> P1
@@ -81,7 +83,15 @@ flowchart LR
   P5 -- "Event pack" --> E2
   P5 -- "Ops status" --> E1
   D3 -- "Event record" --> P6
-  P6 -- "Event listing" --> E5
-  E5 -- "Calendar entry ID" --> P6
+  P6 -- "Event listing, Event invite" --> E5
+  E5 -- "Calendar entry ID, Invite result" --> P6
+  E1 -- "Invite request" --> P6
+  P6 -- "Invite status" --> E1
+  P1 -- "Account manager" --> D10
+  D10 -- "Account manager" --> P1
+  D10 -- "Account manager" --> P6
+  D1 -- "Profile" --> P6
+  P6 -- "Invite" --> D11
+  D11 -- "Invite" --> P6
   P6 -- "Event record" --> D3
   P6 -- "Audit entry" --> D8

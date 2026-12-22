@@ -54,6 +54,19 @@ erDiagram
     smallint team_id FK
     uuid added_by FK
   }
+  team_contacts {
+    uuid contact_id PK
+    smallint team_id FK
+    varchar email
+    uuid added_by FK
+  }
+  event_invites {
+    uuid invite_id PK
+    uuid event_id FK
+    varchar email
+    invite_status status
+    uuid sent_by FK
+  }
   audit_log {
     bigint audit_id PK
     uuid actor_id FK
@@ -67,6 +80,10 @@ erDiagram
   teams |o--o{ profiles : "is previewed by admins"
   teams ||--o{ requests : "is requested for"
   teams ||--o{ pre_assignments : "is pre-assigned"
+  teams ||--o{ team_contacts : "has account managers"
+  profiles |o--o{ team_contacts : "adds"
+  events ||--o{ event_invites : "has invites"
+  profiles |o--o{ event_invites : "sends"
   profiles |o--o{ pre_assignments : "adds"
   teams |o--o{ events : "is assigned"
   teams |o--o{ events : "proposed"

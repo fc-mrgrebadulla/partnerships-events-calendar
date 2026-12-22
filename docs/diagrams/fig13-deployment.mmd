@@ -5,19 +5,19 @@ flowchart TB
   classDef ext fill:#FDEEF1,stroke:#DC2052,color:#111928
   U["User's browser<br/>laptop or phone"]:::user
   subgraph GH["GitHub"]
-    R["Repository<br/>code, migrations, Edge Function"]:::svc
+    R["Repository<br/>code, migrations, Apps Script source"]:::svc
     A["GitHub Actions<br/>build, weekly backup, keep-awake"]:::svc
     P["GitHub Pages<br/>static site (HTML, CSS, JS)"]:::svc
   end
   subgraph SB["Supabase project (Singapore)"]
     AU["Auth<br/>Google sign-in, @firstcircle.com only"]:::svc
-    DB[("PostgreSQL 17<br/>8 tables, Row Level Security")]:::svc
+    DB[("PostgreSQL 17<br/>11 tables, Row Level Security")]:::svc
     RT["Realtime<br/>live updates"]:::svc
     ST["Storage<br/>private event-photos bucket"]:::svc
-    EF["Edge Function<br/>sync-google-calendar"]:::svc
   end
   subgraph GG["Google"]
     GA["Google sign-in"]:::ext
+    AS["Apps Script<br/>calendar sync and invites, every 5 minutes"]:::ext
     GC["Google Calendar API<br/>Metro Manila and Regional calendars"]:::ext
     GD["Google Drive<br/>encrypted backups, admins only"]:::ext
   end
@@ -29,8 +29,8 @@ flowchart TB
   U -- "HTTPS: read and write data" --> DB
   RT -- "WebSocket: changes" --> U
   U -- "HTTPS: upload and view photos" --> ST
-  DB -- "event changed" --> EF
-  EF -- "create, update, remove entries" --> GC
+  AS -- "HTTPS: read events, report results (token)" --> DB
+  AS -- "create, update, remove entries; add guests" --> GC
   A -- "weekly pg_dump" --> DB
   A -- "encrypted dump" --> GD
   style GH fill:#F6F8F8,stroke:#66787C
