@@ -1,0 +1,202 @@
+/**
+ * Partnerships Events Calendar: shared calendar sync (CR-04, UC 15, FR-43 to FR-46).
+ *
+ * Runs every 5 minutes under the First Circle account that owns this script. It asks the web app's database
+ * which events changed (gcal_feed), writes them to the Metro Manila or Regional Google Calendar, then reports
+ * each result back (gcal_report). The database decides what to publish; this script only does what it is told.
+ *
+ * Script Properties (Project Settings > Script Properties), see README.md:
+ *   SUPABASE_URL   https://<project>.supabase.co
+ *   SUPABASE_KEY   the Supabase publishable (anon) key, the same one the web app uses
+ *   SYNC_TOKEN     from: select public.new_sync_token();   Never share it or put it in the repository.
+ *   CAL_METRO      Calendar ID of the Metro Manila calendar (Metro Manila and Online events)
+ *   CAL_REGIONAL   Calendar ID of the Regional calendar (every other region)
+ *   APP_URL        https://fc-partnerships.github.io/partnerships-events-calendar/
+ */
+
+var APP_TAG = 'partnerships-events-calendar';
+var REQUIRED = ['SUPABASE_URL', 'SUPABASE_KEY', 'SYNC_TOKEN', 'CAL_METRO', 'CAL_REGIONAL', 'APP_URL'];
+
+/** The 5-minute trigger calls this. */
+function syncCalendars() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return; // a run is still going
+  try {
+    var c = config_();
+    var feed = rpc_(c, 'gcal_feed', { p_token: c.SYNC_TOKEN });
+    var results = [];
+    (feed.events || []).forEach(function (e) { results.push(syncEvent_(c, e)); });
+    (feed.removals || []).forEach(function (r) { results.push(removeDeleted_(c, r)); });
+    if (results.length) rpc_(c, 'gcal_report', { p_token: c.SYNC_TOKEN, p_results: results });
+    console.log('Synced ' + results.length + ' item(s): ' + results.filter(function (r) { return !r.ok; }).length + ' failed.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Run once by hand after setting the Script Properties: checks everything, then adds the 5-minute trigger. */
+function setup() {
+  checkSetup();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncCalendars') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('syncCalendars').timeBased().everyMinutes(5).create();
+  console.log('Done. The sync now runs every 5 minutes. Run syncCalendars once to sync right away.');
+}
+
+/** Checks the Script Properties, access to both calendars and the sync token, without changing anything. */
+function checkSetup() {
+  var c = config_();
+  [['CAL_METRO', 'Metro Manila'], ['CAL_REGIONAL', 'Regional']].forEach(function (p) {
+    var entry;
+    try { entry = Calendar.CalendarList.get(c[p[0]]); }
+    catch (err) { throw new Error(p[1] + ' calendar: cannot open it with this account. Check ' + p[0] + '. ' + msg_(err)); }
+    if (['owner', 'writer'].indexOf(entry.accessRole) < 0)
+      throw new Error(p[1] + ' calendar: this account can only see it. It needs "Make changes to events".');
+    console.log(p[1] + ' calendar OK: ' + entry.summary + ' (' + entry.accessRole + ')');
+  });
+  var feed = rpc_(c, 'gcal_feed', { p_token: c.SYNC_TOKEN });
+  console.log('Database OK. Waiting to sync: ' + feed.events.length + ' event(s), ' + feed.removals.length + ' removal(s).');
+}
+
+/** Removes the 5-minute trigger. Entries already in the calendars stay. */
+function stopSync() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncCalendars') ScriptApp.deleteTrigger(t);
+  });
+  console.log('Stopped. Run setup to start again.');
+}
+
+// ---------------------------------------------------------------- one event
+
+function syncEvent_(c, e) {
+  var base = { kind: 'event', event_id: e.event_id, seen: e.updated_at, title: e.title };
+  var action = !e.publish ? 'remove' : e.gcal_event_id ? 'update' : 'create';
+  try {
+    if (!e.publish) { // Partnerships-only, cancelled or a test entry (FR-44)
+      if (e.gcal_event_id) remove_(calId_(c, e.gcal_calendar), e.gcal_event_id);
+      return merge_(base, { action: 'remove', ok: true, calendar: e.gcal_calendar });
+    }
+    var cal = calId_(c, e.target), body = entry_(c, e), id = e.gcal_event_id;
+    if (id && e.gcal_calendar && e.gcal_calendar !== e.target) { // region moved to the other calendar
+      remove_(calId_(c, e.gcal_calendar), id);
+      id = null;
+    }
+    if (!id) id = findTagged_(cal, e.event_id); // an entry made by an earlier run whose report was lost
+    if (id) {
+      try {
+        Calendar.Events.patch(body, cal, id, { sendUpdates: 'all' });
+        return merge_(base, { action: 'update', ok: true, calendar: e.target, gcal_event_id: id });
+      } catch (err) {
+        if (!gone_(err)) throw err; // deleted by hand in Google Calendar: make it again
+      }
+    }
+    var made = Calendar.Events.insert(body, cal, { sendUpdates: 'all' });
+    return merge_(base, { action: 'create', ok: true, calendar: e.target, gcal_event_id: made.id });
+  } catch (err) {
+    return merge_(base, { action: action, ok: false, calendar: e.target, error: msg_(err) });
+  }
+}
+
+function removeDeleted_(c, r) {
+  var base = { kind: 'removal', event_id: r.event_id, title: r.title, action: 'remove', calendar: r.gcal_calendar };
+  try {
+    remove_(calId_(c, r.gcal_calendar), r.gcal_event_id);
+    return merge_(base, { ok: true });
+  } catch (err) {
+    return merge_(base, { ok: false, error: msg_(err) });
+  }
+}
+
+/** The calendar entry: title, dates, time, venue, region and a link back (FR-45). Never queues, asks or amounts. */
+function entry_(c, e) {
+  var link = c.APP_URL.replace(/\/+$/, '') + '/#e-' + e.event_id;
+  var lines = [];
+  if (e.time_text) lines.push('Time: ' + e.time_text);
+  lines.push('Region: ' + e.region);
+  if (/^https:\/\//i.test(e.url || '')) lines.push('Event page: ' + e.url);
+  lines.push('', 'Details and team requests: ' + link);
+  var end = e.end_date || e.start_date, t = parseTime_(e.time_text);
+  var body = {
+    summary: e.title,
+    location: [e.venue, e.city].filter(function (x) { return x; }).join(', '),
+    description: lines.join('\n'),
+    status: 'confirmed',
+    guestsCanSeeOtherGuests: false, // NFR-37
+    guestsCanInviteOthers: false,
+    extendedProperties: { private: { pecEventId: e.event_id, pecApp: APP_TAG } },
+    source: { title: 'Partnerships Events Calendar', url: link }
+  };
+  if (t && end === e.start_date) {
+    body.start = { dateTime: e.start_date + 'T' + t[0] + ':00+08:00', timeZone: 'Asia/Manila' };
+    body.end = { dateTime: e.start_date + 'T' + t[1] + ':00+08:00', timeZone: 'Asia/Manila' };
+  } else {
+    body.start = { date: e.start_date };
+    body.end = { date: addDays_(end, 1) }; // all-day end dates are exclusive
+  }
+  return body;
+}
+
+// ---------------------------------------------------------------- helpers
+
+function config_() {
+  var p = PropertiesService.getScriptProperties().getProperties();
+  var missing = REQUIRED.filter(function (k) { return !p[k]; });
+  if (missing.length) throw new Error('Missing Script Properties: ' + missing.join(', '));
+  return p;
+}
+
+function rpc_(c, fn, body) {
+  var res = UrlFetchApp.fetch(c.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { apikey: c.SUPABASE_KEY, Authorization: 'Bearer ' + c.SUPABASE_KEY },
+    payload: JSON.stringify(body),
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode(), text = res.getContentText();
+  if (code >= 300) {
+    if (/Not allowed/.test(text)) throw new Error(fn + ': the database refused the SYNC_TOKEN. Make a new one and update the Script Property.');
+    throw new Error(fn + ' failed (HTTP ' + code + '): ' + text.slice(0, 300));
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+function calId_(c, target) {
+  if (target === 'metro_manila') return c.CAL_METRO;
+  if (target === 'regional') return c.CAL_REGIONAL;
+  throw new Error('Unknown calendar: ' + target);
+}
+
+function findTagged_(cal, eventId) {
+  var found = Calendar.Events.list(cal, { privateExtendedProperty: 'pecEventId=' + eventId, maxResults: 5, showDeleted: false });
+  return found.items && found.items.length ? found.items[0].id : null;
+}
+
+function remove_(cal, id) {
+  try { Calendar.Events.remove(cal, id, { sendUpdates: 'all' }); }
+  catch (err) { if (!gone_(err)) throw err; } // already gone
+}
+
+function gone_(err) { return /404|410|not found|deleted/i.test(msg_(err)); }
+
+function msg_(err) { return String((err && err.message) || err).slice(0, 480); }
+
+function merge_(a, b) { var o = {}, k; for (k in a) o[k] = a[k]; for (k in b) o[k] = b[k]; return o; }
+
+function addDays_(ymd, n) {
+  var p = ymd.split('-').map(Number), d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n));
+  return d.toISOString().slice(0, 10);
+}
+
+/** "9:00 AM to 5:00 PM", "10 AM - 7 PM", "1:30pm–5pm" -> ["09:00", "17:00"]; anything else -> null (all-day). */
+function parseTime_(s) {
+  var m = /^\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?\s*(?:-|–|—|to)\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?\s*$/i.exec(s || '');
+  if (!m) return null;
+  var hm = function (h, min, ap) {
+    h = Number(h) % 12 + (ap.toLowerCase() === 'p' ? 12 : 0);
+    return (h < 10 ? '0' : '') + h + ':' + (min || '00');
+  };
+  var a = hm(m[1], m[2], m[3]), b = hm(m[4], m[5], m[6]);
+  return Number(m[1]) <= 12 && Number(m[4]) <= 12 && a < b ? [a, b] : null;
+}

@@ -75,7 +75,7 @@ async function loadProfile() {
 async function loadAll() {
   const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
   // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
-  const [teams, events, creqs, reqs, decs, people, ops, photos, pre] = await Promise.all([
+  const [teams, events, creqs, reqs, decs, people, ops, photos, pre, sync] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
     viewer ? none : sb.rpc('calendar_requests'),
@@ -85,9 +85,13 @@ async function loadAll() {
     viewer ? none : sb.from('event_ops').select('*'),
     viewer ? none : sb.from('event_photos').select('*').order('uploaded_at'),
     role() === 'admin' ? sb.from('pre_assignments').select('*').order('created_at') : none,
+    role() === 'admin' ? sb.from('audit_log').select('entity_id, action, outcome, details, created_at').eq('entity_type', 'calendar_sync')
+      .neq('action', 'calendar_sync.retry').order('created_at', { ascending: false }).limit(1000) : none,
   ]);
   for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
   S.pre = pre.error ? [] : pre.data || []; // empty until migration 5 is run
+  S.sync = {}; // latest calendar sync result per event (CR-04)
+  for (const a of sync.error ? [] : sync.data || []) if (!S.sync[a.entity_id]) S.sync[a.entity_id] = a;
   S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
   S.photos = photos.data || [];
   S.users = people.data || [];
@@ -513,7 +517,7 @@ function eventBody(e) {
   if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
   if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
   const mine = myReqFor(e), past = (e.end_date || e.start_date) < today;
-  if (isAdmin()) out.push(pshipBox(e, q));
+  if (isAdmin()) out.push(pshipBox(e, q), gcalBox(e));
   if (e.assigned_team_id) {
     const own = isTL() && e.assigned_team_id === myTeam(), ar = S.reqs.find((r) => r.request_id === e.assigned_request_id);
     if (own || isAdmin()) out.push(h('div', { class: 'card' }, h('b', {}, own ? 'Your team has this event.' : 'Assigned to ' + teamName(e.assigned_team_id)),
@@ -546,6 +550,29 @@ function eventBody(e) {
     out.push(h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => requestForm({ kind: 'join', event: e, admin: true }) }, 'Add a request for a team')));
   if (role() === 'viewer' && !e.partnerships_only && !e.assigned_team_id) out.push(h('p', { class: 'small mut' }, 'Your team lead sends requests for your team.'));
   return out;
+}
+// Shared Google Calendar status for admins (CR-04, UC 15, FR-46).
+const CALNAME = { metro_manila: 'Metro Manila', regional: 'Regional' };
+const syncFailed = () => S.events.filter((e) => S.sync?.[e.event_id]?.outcome === 'failed' && e.gcal_synced_at && e.updated_at <= e.gcal_synced_at);
+function gcalBox(e) {
+  const last = S.sync?.[e.event_id], due = !e.gcal_synced_at || e.updated_at > e.gcal_synced_at;
+  const publish = e.status === 'open' && !e.partnerships_only && !e.is_test;
+  const why = e.is_test ? 'a test entry' : e.partnerships_only ? 'Partnerships only' : 'cancelled';
+  let text, chip = 's-assigned', retry = false;
+  if (!publish && !e.gcal_event_id) text = 'Not in the shared calendars (' + why + ').';
+  else if (!publish) { text = 'Being removed from the ' + CALNAME[e.gcal_calendar] + ' calendar at the next sync.'; chip = 's-pending'; }
+  else if (!due && last?.outcome === 'failed') { text = 'Sync failed: ' + (last.details?.error || 'unknown error'); chip = 's-proposed'; retry = true; }
+  else if (!due && e.gcal_event_id) text = 'In the ' + CALNAME[e.gcal_calendar] + ' calendar' + (last ? '. Synced ' + when(last.created_at) + '.' : '.');
+  else { text = 'Waiting for the next sync. It runs every 5 minutes.'; chip = 's-pending'; }
+  return h('div', { class: 'gcal' }, h('span', { class: 'chip ' + chip }, 'Google Calendar'), h('span', { class: 'small' }, ' ' + text),
+    retry ? h('button', { type: 'button', onclick: (ev) => retrySync(e.event_id, ev.currentTarget) }, 'Retry sync') : null);
+}
+async function retrySync(eventId, btn) {
+  if (btn) btn.disabled = true;
+  const { data, error } = await sb.rpc('retry_calendar_sync', { p_event_id: eventId || null });
+  if (error) { toast(errText(error), 1); if (btn) btn.disabled = false; return; }
+  toast(data ? (eventId ? 'The event will sync again within 5 minutes.' : data + ' event' + (data === 1 ? '' : 's') + ' will sync again within 5 minutes.') : 'Nothing to retry.');
+  await refresh();
 }
 function proposalBody(r) {
   const out = [h('div', { class: 'meta' }, [fdr(r.proposed_start, r.proposed_end), r.proposed_time, [r.proposed_venue, r.proposed_city].filter(Boolean).join(', '), r.proposed_region].filter(Boolean).join(' · ')),
@@ -937,6 +964,12 @@ function auditWhat(a) {
   if (ent === 'team') name = S.teams[a.entity_id]?.name || d.name?.new || d.name || '';
   if (ent === 'pre_assignment') { name = d.email || ''; if (op === 'delete' && !a.actor_id) return 'Pre-assignment used at first sign-in' + (name ? ': ' + name : ''); }
   if (ent === 'request' && !name) name = d.proposed_title?.new || d.proposed_title || '';
+  if (ent === 'calendar_sync') {
+    if (op === 'retry') return 'Calendar sync retry asked' + (name ? ': ' + name : d.events ? ' for ' + d.events + ' event' + (d.events === 1 ? '' : 's') : '');
+    const cal = CALNAME[d.calendar] ? 'the ' + CALNAME[d.calendar] + ' calendar' : 'the shared calendar';
+    name = name || d.title || '';
+    return (a.outcome === 'failed' ? 'Calendar sync failed' : op === 'create' ? 'Added to ' + cal : op === 'remove' ? 'Removed from ' + cal : 'Updated in ' + cal) + (name ? ': ' + name : '');
+  }
   return (ENTITY[ent] || ent) + ' ' + (VERB[op] || op) + (name ? ': ' + name : '');
 }
 function auditDetails(a) {
@@ -949,6 +982,7 @@ function auditDetails(a) {
   let txt;
   if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
     .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
+  else if (a.entity_type === 'calendar_sync') txt = d.error || '';
   else txt = ['status', 'outcome', 'role', 'team_id', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
   if (prev) txt = '[In preview as ' + (prev.role === 'team_lead' ? 'team lead of ' + teamName(prev.team_id) : 'viewer') + '] ' + txt;
   return txt.length > 220 ? txt.slice(0, 220) + '…' : txt;
@@ -959,14 +993,18 @@ function auditSection() {
   const evSel = h('select', { 'aria-label': 'Filter by event', onchange: (e) => { S.auditFilter.event = e.target.value; S.audit = null; render(); } },
     h('option', { value: '' }, 'All events'), [...S.events].sort((a, b) => (a.start_date < b.start_date ? 1 : -1)).map((e) => h('option', { value: e.event_id, selected: S.auditFilter.event === e.event_id || null }, fd(e.start_date) + ' · ' + e.title)));
   const list = S.audit;
+  const failed = syncFailed();
   return h('section', { style: 'margin-top:28px' }, h('h3', {}, 'Change history'),
+    failed.length ? h('div', { class: 'card gcal', style: 'margin-bottom:12px' }, h('span', { class: 'chip s-proposed' }, 'Google Calendar'),
+      h('span', { class: 'small' }, ' ' + failed.length + ' event' + (failed.length === 1 ? '' : 's') + ' failed to sync: ' + failed.slice(0, 3).map((e) => e.title).join(', ') + (failed.length > 3 ? ' and more' : '') + '.'),
+      h('button', { type: 'button', onclick: (ev) => retrySync(null, ev.currentTarget) }, 'Retry all')) : null,
     h('div', { class: 'f2', style: 'max-width:720px;margin-bottom:10px' }, field('Who', userSel), field('Event', evSel)),
     list === null ? h('p', { class: 'mut' }, 'Loading…') : !list.length ? h('div', { class: 'empty' }, 'No changes match.') :
       h('div', { class: 'scroll' }, h('table', { class: 'stack' },
         h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Details'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.slice(0, S.auditMore ? 100 : 25).map((a) => h('tr', {},
           h('td', { 'data-l': 'When' }, when(a.created_at)), h('td', { 'data-l': 'Who' }, a.actor_id ? S.people[a.actor_id] || 'Someone' : 'System'),
-          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
+          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' && a.entity_type !== 'calendar_sync' ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
     list && list.length > 25 && !S.auditMore ? h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => { S.auditMore = true; render(); } }, 'Show more (' + list.length + ')')) : null,
     list && list.length === 100 && S.auditMore ? h('p', { class: 'small mut' }, 'Showing the latest 100 changes. Filter by person or event to see older ones.') : null);
 }

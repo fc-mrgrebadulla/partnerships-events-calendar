@@ -10,10 +10,11 @@ Front end: Vite (plain JavaScript) on GitHub Pages. Back end: Supabase (Postgres
 | `src/` | The web app: `main.js` (screens and logic), `styles.css`, `config.js` (public settings) |
 | `supabase/migrations/` | Database files. Run them in order in the Supabase SQL Editor |
 | `supabase/seed/test_entries.sql` | Test entries copied from the original artifact |
+| `apps-script/` | The Google Apps Script that syncs events to the shared Google Calendars (CR-04). See `apps-script/README.md` |
 | `docs/` | Diagrams and screenshots used in the system documentation |
 
 `src/config.js` holds only the Supabase project URL and the **publishable** key, which are safe to make public.
-Never put the secret key, the service_role key or the database password in this repository.
+Never put the secret key, the service_role key, the database password or the calendar sync token in this repository.
 
 ## Setting up Supabase (once)
 

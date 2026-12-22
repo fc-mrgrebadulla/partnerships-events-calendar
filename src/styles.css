@@ -150,3 +150,6 @@ button.linkish{border:0;background:none;color:var(--open);min-height:32px;paddin
 .tour-card{position:fixed;width:min(360px,calc(100vw - 24px));background:var(--card);color:var(--ink);border-radius:16px;padding:16px 18px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
 .tour-card h2{font-size:20px;margin:4px 0 6px}.tour-card p{margin:0;font-size:14px;line-height:1.5;color:var(--txt)}
 .tour-card .acts{align-items:center}
+/* shared calendar sync status (CR-04) */
+.gcal{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.gcal .small{flex:1 1 200px;overflow-wrap:anywhere}
