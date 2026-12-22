@@ -422,7 +422,8 @@ function viewCalendar() {
   const m = S.month, list = items();
   const page = h('div', { class: 'ph' }, h('div', {}, h('h1', {}, 'Events calendar'),
     h('p', {}, role() === 'viewer' ? 'Every published event and who has it.' : 'Every event and who has it. Team leads request open events; up to 3 teams can queue.')),
-    isTL() ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event') : null);
+    isTL() ? h('button', { type: 'button', class: 'pri', onclick: () => requestForm({ kind: 'propose' }) }, 'Propose an event')
+      : isAdmin() ? h('button', { type: 'button', class: 'pri', onclick: () => eventForm({}) }, 'Add event') : null);
   const head = h('div', { class: 'bar' }, h('h2', {}, MON[m.getMonth()] + ' ' + m.getFullYear()),
     h('div', { class: 'ctl' },
       h('button', { type: 'button', 'aria-label': 'Previous month', onclick: () => { S.month = new Date(m.getFullYear(), m.getMonth() - 1, 1); render(); } }, '‹'),
@@ -473,7 +474,8 @@ function viewCalendar() {
       h('summary', { class: 'mh' }, h('b', {}, mo.label), h('span', {}, cnt(mo.list.length))), body(mo))));
   // Test entries notice for admins (FR-22).
   const tests = isAdmin() && S.events.some((e) => e.is_test)
-    ? h('div', { class: 'card', style: 'background:var(--propbg);border-color:transparent' }, 'Test entries are on the calendar so you can check the look and the flow. Clear them before you share the calendar with team leads.')
+    ? h('div', { class: 'card gcal', style: 'background:var(--propbg);border-color:transparent' }, h('span', { class: 'small' }, 'Test entries are on the calendar so you can check the look and the flow. Clear them before you share the calendar with team leads.'),
+      h('button', { type: 'button', class: 'warn', onclick: clearTests }, 'Clear test entries'))
     : null;
   const monthEnd = ymd(new Date(m.getFullYear(), m.getMonth() + 1, 0));
   const counts = ['open', 'pending', 'assigned', 'reserved', 'proposed'].filter((k) => isAdmin() || k !== 'reserved')
@@ -517,7 +519,9 @@ function eventBody(e) {
   if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
   if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
   const mine = myReqFor(e), past = (e.end_date || e.start_date) < today;
-  if (isAdmin()) out.push(pshipBox(e, q), gcalBox(e));
+  if (isAdmin()) out.push(h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => eventForm({ event: e }) }, 'Edit event'),
+    e.status === 'cancelled' ? h('button', { type: 'button', onclick: () => setCancelled(e, false) }, 'Reopen')
+      : h('button', { type: 'button', class: 'warn', onclick: () => setCancelled(e, true) }, 'Mark cancelled')), pshipBox(e, q), gcalBox(e));
   if (e.assigned_team_id) {
     const own = isTL() && e.assigned_team_id === myTeam(), ar = S.reqs.find((r) => r.request_id === e.assigned_request_id);
     if (own || isAdmin()) out.push(h('div', { class: 'card' }, h('b', {}, own ? 'Your team has this event.' : 'Assigned to ' + teamName(e.assigned_team_id)),
@@ -551,6 +555,74 @@ function eventBody(e) {
   if (role() === 'viewer' && !e.partnerships_only && !e.assigned_team_id) out.push(h('p', { class: 'small mut' }, 'Your team lead sends requests for your team.'));
   return out;
 }
+// ------------------------------------------------------------------ add, edit, cancel and clear events (UC 09, FR-16 to FR-19, FR-22)
+const EVTYPES = ['Public', 'Member', 'Partner', 'Proposed by team'];
+function eventForm({ event: e, date }) {
+  const E = e || {}, inp = (v, at) => h('input', { value: v ?? '', ...at });
+  const F = { title: inp(E.title, { required: true, maxlength: 200, placeholder: 'Event name' }),
+    start_date: inp(E.start_date || date, { type: 'date', required: true }),
+    end_date: inp(E.end_date, { type: 'date' }),
+    time_text: inp(E.time_text, { maxlength: 60, placeholder: 'e.g. 9:00 AM to 5:00 PM' }),
+    region: h('select', {}, regionOpts(E.region || 'Metro Manila')),
+    event_type: h('select', {}, EVTYPES.map((t) => h('option', { value: t, selected: t === (E.event_type || 'Public') || null }, t))),
+    venue: inp(E.venue, { maxlength: 150, placeholder: 'Venue' }),
+    city: inp(E.city, { maxlength: 80, placeholder: 'City' }),
+    organizer: inp(E.organizer, { maxlength: 150, placeholder: 'Association or organizer' }),
+    url: inp(E.url, { type: 'url', maxlength: 500, placeholder: 'https://' }),
+    notes: h('textarea', { rows: '3', placeholder: 'What teams should know: audience, why it is worth attending, costs' }, E.notes || '') };
+  const err = h('p', { class: 'err', hidden: true, role: 'alert' });
+  const label = e ? 'Save changes' : 'Add event', save = h('button', { type: 'submit', class: 'pri' }, label);
+  const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; save.textContent = label; };
+  const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
+    ev.preventDefault(); err.hidden = true;
+    const row = {};
+    for (const [k, el] of Object.entries(F)) row[k] = el.value.trim() || null;
+    if (!row.title || !row.start_date) return fail('Add the name and date.');
+    if (row.end_date && row.end_date < row.start_date) return fail('The end date is before the start date.');
+    if (row.end_date === row.start_date) row.end_date = null;
+    if (row.url && !safeUrl(row.url)) return fail('The link must start with https://');
+    if (e) { // only send what changed, so the change history stays readable
+      for (const k of Object.keys(row)) if ((row[k] ?? null) === (e[k] ?? null)) delete row[k];
+      if (!Object.keys(row).length) { $('#dlg').close(); return; }
+    } else { row.event_id = crypto.randomUUID(); row.created_by = S.session.user.id; }
+    save.disabled = true; save.textContent = 'Saving…';
+    const { error } = e ? await sb.from('events').update(row).eq('event_id', e.event_id) : await sb.from('events').insert(row);
+    if (error) return fail(errText(error));
+    $('#dlg').close();
+    const id = e ? e.event_id : row.event_id;
+    toast(e ? 'Saved. The shared calendar updates within 5 minutes.' : 'Event added as Open. It goes on the shared calendar within 5 minutes.');
+    await refresh().catch((x) => toast(errText(x), 1));
+    location.hash = '#e-' + id;
+  } },
+    field('Event name', F.title),
+    h('div', { class: 'f2' }, field('Start date', F.start_date), field('End date (if more than one day)', F.end_date)),
+    h('div', { class: 'f2' }, field('Time', F.time_text), field('Region', F.region)),
+    h('div', { class: 'f2' }, field('Venue', F.venue), field('City', F.city)),
+    h('div', { class: 'f2' }, field('Type', F.event_type), field('Organizer', F.organizer)),
+    field('Link', F.url), field('Notes for teams', F.notes),
+    e ? null : h('p', { class: 'small mut', style: 'margin:0' }, 'New events start as Open. Teams must be assigned by the Monday of the week before the event.'),
+    err, h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
+  showDlg(e ? 'Edit event' : 'Add event', [form]);
+  dlgRedraw = null; // a form is open: live updates must not wipe what the user typed
+  F.title.focus();
+}
+async function setCancelled(e, cancel) {
+  if (cancel && !confirm('Mark "' + e.title + '" cancelled? It stays on the calendar crossed out, closes to requests, and is removed from the shared calendar within 5 minutes.')) return;
+  const { error } = await sb.from('events').update({ status: cancel ? 'cancelled' : 'open' }).eq('event_id', e.event_id);
+  if (error) return toast(errText(error), 1);
+  toast(cancel ? 'Marked cancelled.' : 'Reopened. It goes back on the shared calendar within 5 minutes.');
+  await refresh().catch((x) => toast(errText(x), 1));
+}
+async function clearTests() {
+  const n = S.events.filter((x) => x.is_test).length;
+  if (!confirm('Delete all ' + n + ' test events, with their requests, decisions, ops cards and photos? This cannot be undone.')) return;
+  const { data, error } = await sb.rpc('clear_test_entries');
+  if (error) return toast(errText(error), 1);
+  S.sel = null;
+  toast('Cleared ' + data.events_deleted + ' test events and ' + data.proposals_deleted + ' test proposals.');
+  await refresh().catch((x) => toast(errText(x), 1));
+}
+
 // Shared Google Calendar status for admins (CR-04, UC 15, FR-46).
 const CALNAME = { metro_manila: 'Metro Manila', regional: 'Regional' };
 const syncFailed = () => S.events.filter((e) => S.sync?.[e.event_id]?.outcome === 'failed' && e.gcal_synced_at && e.updated_at <= e.gcal_synced_at);
@@ -1123,7 +1195,8 @@ function showDlg(title, body) {
 function dayList(ds) {
   const l = items().filter((x) => x.start <= ds && x.end >= ds);
   dlgRedraw = () => dayList(ds);
-  showDlg(fd(ds), [isTL() && ds >= manilaToday() ? h('div', { class: 'acts', style: 'margin:0' }, h('button', { type: 'button', onclick: () => requestForm({ kind: 'propose', date: ds }) }, 'Propose an event on this day')) : null,l.length ? h('div', {}, l.map((x) => h('button', { type: 'button', class: 'dayrow', onclick: () => { $('#dlg').close(); openItem(x); } },
+  showDlg(fd(ds), [isTL() && ds >= manilaToday() ? h('div', { class: 'acts', style: 'margin:0' }, h('button', { type: 'button', onclick: () => requestForm({ kind: 'propose', date: ds }) }, 'Propose an event on this day')) : null,
+    isAdmin() ? h('div', { class: 'acts', style: 'margin:0' }, h('button', { type: 'button', onclick: () => eventForm({ date: ds }) }, 'Add an event on this day')) : null,l.length ? h('div', {}, l.map((x) => h('button', { type: 'button', class: 'dayrow', onclick: () => { $('#dlg').close(); openItem(x); } },
     h('span', {}, h('span', { class: 't' }, x.title || 'Untitled'), h('span', { class: 'm' }, itemMeta(x))), chipOf(x, 1))))
     : h('p', { class: 'mut' }, 'No events yet.')].filter(Boolean));
 }
@@ -1144,6 +1217,7 @@ function tourSteps() {
     { view: 'calendar', sel: '.ph button.pri', title: 'Propose an event', body: 'Found an event that is not on the calendar? Propose it. Partnerships approves or declines each part.' },
     { view: 'my', sel: '#main', title: 'My team', body: 'Event packs for your team’s events: what was approved, the brief, the QR intake form and photo upload. Below them, your team’s requests, where you can resubmit or withdraw.' });
   if (isAdmin()) s.push(
+    { view: 'calendar', sel: '.ph button.pri', title: 'Add an event', body: 'Add events here. Open any event to edit it, mark it cancelled or reopen it. Published events go to the shared Google Calendars within 5 minutes.' },
     { view: 'approvals', sel: '#main', title: 'Approvals', body: 'Waiting requests by event date. Approve all or part of a request, send it back with a note, or decline. Teams asking to drop and late events show here too.' },
     { view: 'ops', sel: '#main', title: 'Event ops', body: 'A checklist for each approved event, plus the QR intake link and the brief that the team sees in its pack.' },
     { view: 'teams', sel: '#main', title: 'Teams and people', body: 'Change roles and teams, pre-assign team leads and admins by email, and read the change history.' },
