@@ -524,7 +524,7 @@ function eventBody(e) {
       ' ', e.status !== 'cancelled' && !e.assigned_team_id && !e.partnerships_only && e.start_date >= today ? h('span', { class: 'small mut' }, 'Team needed by ' + fd(e.assign_by)) : null),
   ];
   if (e.organizer) out.push(h('div', {}, h('b', {}, 'Organizer: '), e.organizer));
-  if (e.notes) out.push(h('p', { style: 'margin:0;white-space:pre-wrap' }, e.notes));
+  if (e.notes) out.push(notesBlock(e));
   if (safeUrl(e.url)) out.push(h('a', { href: safeUrl(e.url), target: '_blank', rel: 'noopener' }, 'Event page'));
   const mine = myReqFor(e), past = (e.end_date || e.start_date) < today;
   if (isAdmin() && e.assigned_team_id) out.push(inviteBox(e));
@@ -786,6 +786,15 @@ async function retrySync(eventId, btn) {
   toast(data ? (eventId ? 'The event will sync again within 5 minutes.' : data + ' event' + (data === 1 ? '' : 's') + ' will sync again within 5 minutes.') : 'Nothing to retry.');
   await refresh();
 }
+// Long notes start folded, with a preview and Show more (1.10.0). The choice is kept while the page updates live.
+function notesBlock(e) {
+  const t = e.notes, long = t.length > 220 || t.split('\n').length > 4;
+  if (!long) return h('p', { style: 'margin:0;white-space:pre-wrap' }, t);
+  const pv = t.replace(/\s+/g, ' ').slice(0, 160).replace(/\s+\S*$/, '') + '…';
+  return h('details', { class: 'notes', open: S.notesOpen?.has(e.event_id) || null,
+      ontoggle: (ev) => { S.notesOpen = S.notesOpen || new Set(); ev.target.open ? S.notesOpen.add(e.event_id) : S.notesOpen.delete(e.event_id); } },
+    h('summary', {}, h('span', { class: 'pv' }, pv + ' '), h('span', { class: 'tg' })), h('p', { class: 'full' }, t));
+}
 function proposalBody(r) {
   const out = [h('div', { class: 'meta' }, [fdr(r.proposed_start, r.proposed_end), r.proposed_time, [r.proposed_venue, r.proposed_city].filter(Boolean).join(', '), r.proposed_region].filter(Boolean).join(' · ')),
     h('div', {}, h('span', { class: 'chip s-proposed' }, 'Proposed by ' + r.team_name + ' · ' + RQLABEL[r.status]))];
@@ -1011,7 +1020,7 @@ function viewTeams() {
   const match = (u) => !q || (u.full_name || '').toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
   const users = S.users.filter(match);
   const row = (u) => h('div', { class: 'urow' },
-    h('div', { class: 'who2' }, h('b', {}, u.full_name || u.email), h('span', { class: 'small mut' }, u.email + (u.user_id === S.session.user.id ? ' (you)' : ''))),
+    h('div', { class: 'who2' }, h('b', {}, (u.full_name || u.email) + (u.user_id === S.session.user.id ? ' (you)' : '')), u.full_name ? h('span', { class: 'small mut' }, u.email) : null),
     h('span', { class: 'chip' + (u.role === 'admin' ? ' s-reserved' : u.role === 'team_lead' ? ' s-open' : '') }, ROLELABEL[u.role]),
     h('button', { type: 'button', 'aria-label': 'Change role or team for ' + (u.full_name || u.email), onclick: () => userForm(u) }, 'Change'));
   const teams = Object.values(S.teams);
@@ -1054,6 +1063,7 @@ function roleTeamFields(roleVal, teamVal) {
 }
 function preSection() {
   const email = h('input', { type: 'email', maxlength: 254, placeholder: 'name@' + COMPANY_DOMAIN, 'aria-label': 'Email to pre-assign' });
+  const pname = h('input', { maxlength: 100, placeholder: 'Full name (optional)', 'aria-label': 'Name (optional)' });
   const f = roleTeamFields('team_lead', null);
   const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Pre-assign');
   const form = h('form', { class: 'f2', style: 'align-items:end', novalidate: true, onsubmit: async (e) => {
@@ -1062,14 +1072,14 @@ function preSection() {
     if (!new RegExp('^[a-z0-9._%+-]+@' + COMPANY_DOMAIN.replace('.', '\\.') + '$').test(v)) { err.textContent = 'Enter a @' + COMPANY_DOMAIN + ' email address.'; err.hidden = false; return; }
     if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
     go.disabled = true;
-    const { data, error } = await sb.rpc('preassign_role', { p_email: v, p_role: r, p_team_id: team });
+    const { data, error } = await sb.rpc('preassign_role', { p_email: v, p_role: r, p_team_id: team, p_name: pname.value.trim() || null });
     go.disabled = false;
     if (error) { err.textContent = errText(error); err.hidden = false; return; }
     const what = r === 'admin' ? 'an admin' : 'team lead of ' + teamName(team);
     toast(data.applied ? v + ' already has an account, so they are now ' + what + '.'
       : 'Pre-assigned. Ask ' + v + ' to sign in at ' + APP_URL + ' with this email. They become ' + what + ' when they do.');
     S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
-  } }, field('Email', email), f.roleField, f.teamField, h('div', {}, go));
+  } }, field('Email', email), field('Name (optional)', pname), f.roleField, f.teamField, h('div', {}, go));
   return h('section', { class: 'card', style: 'margin:12px 0' }, h('h3', {}, 'Pre-assign by email'),
     h('p', { class: 'small mut', style: 'margin:0 0 8px' }, 'Set someone up before they sign in for the first time. When they sign in with this email, they get this role straight away. No email is sent: tell them to open the app and sign in.'),
     form, err,
@@ -1077,7 +1087,7 @@ function preSection() {
     S.pre.length ? h('div', { class: 'scroll' }, h('table', { class: 'stack' },
       h('thead', {}, h('tr', {}, ['Email', 'Role', 'Added', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, S.pre.map((x) => h('tr', {},
-        h('td', { 'data-l': 'Email' }, x.email), h('td', { 'data-l': 'Role' }, preLabel(x)),
+        h('td', { 'data-l': 'Email' }, x.full_name ? [h('b', {}, x.full_name), h('br'), x.email] : x.email), h('td', { 'data-l': 'Role' }, preLabel(x)),
         h('td', { 'data-l': 'Added', class: 'small' }, when(x.created_at) + (x.added_by && S.people[x.added_by] ? ' by ' + S.people[x.added_by] : '')),
         h('td', {}, h('div', { class: 'acts', style: 'margin:0' },
           h('button', { type: 'button', 'aria-label': 'Change pre-assignment for ' + x.email, onclick: () => preEdit(x) }, 'Change'),
@@ -1086,18 +1096,19 @@ function preSection() {
 }
 function preEdit(x) {
   const f = roleTeamFields(x.role, x.team_id);
+  const pname = h('input', { value: x.full_name || '', maxlength: 100, placeholder: 'Full name (optional)' });
   const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Save');
   const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (e) => {
     e.preventDefault(); err.hidden = true;
     const { role: r, team } = f.read();
     if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
     go.disabled = true;
-    const { error } = await sb.from('pre_assignments').update({ role: r, team_id: team, added_by: S.session.user.id }).eq('pre_assignment_id', x.pre_assignment_id);
+    const { error } = await sb.from('pre_assignments').update({ role: r, team_id: team, added_by: S.session.user.id, full_name: pname.value.trim() || null }).eq('pre_assignment_id', x.pre_assignment_id);
     go.disabled = false;
     if (error) { err.textContent = errText(error); err.hidden = false; return; }
     $('#dlg').close(); toast('Saved. ' + x.email + ' will be ' + (r === 'admin' ? 'an admin' : 'team lead of ' + teamName(team)) + ' at first sign-in.');
     S.audit = null; await refresh().catch((y) => toast(errText(y), 1));
-  } }, h('p', { class: 'mut', style: 'margin:0' }, x.email), f.roleField, f.teamField, err,
+  } }, h('p', { class: 'mut', style: 'margin:0' }, x.email), field('Name (optional)', pname), f.roleField, f.teamField, err,
     h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
   showDlg('Change pre-assignment', [form]); dlgRedraw = null;
 }
@@ -1109,6 +1120,7 @@ async function preRemove(x) {
 }
 // Change a person's role and team (FR-05).
 function userForm(u) {
+  const nameIn = h('input', { value: u.full_name || '', maxlength: 100, placeholder: 'Full name (optional)' });
   const roleSel = h('select', {}, Object.entries(ROLELABEL).map(([k, l]) => h('option', { value: k, selected: u.role === k || null }, l)));
   const teamSel = h('select', {}, h('option', { value: '' }, 'Pick a team'), Object.values(S.teams).map((t) => h('option', { value: t.team_id, selected: u.team_id === t.team_id || null }, t.name)));
   const teamField = field('Team', teamSel);
@@ -1121,17 +1133,22 @@ function userForm(u) {
     if (r === 'team_lead' && !team) { err.textContent = 'Pick a team for the team lead.'; err.hidden = false; return; }
     if (u.user_id === S.session.user.id && r !== 'admin' && !confirm('Remove your own admin role? You will lose access to Approvals, Event ops and Teams.')) return;
     go.disabled = true;
+    const nm = nameIn.value.trim();
+    if (nm !== (u.full_name || '')) {
+      const { error: ne } = await sb.rpc('admin_set_name', { p_user_id: u.user_id, p_name: nm || null });
+      if (ne) { go.disabled = false; err.textContent = errText(ne); err.hidden = false; return; }
+    }
     const { error } = await sb.rpc('admin_set_user', { p_user_id: u.user_id, p_role: r, p_team_id: team });
     go.disabled = false;
     if (error) { err.textContent = errText(error); err.hidden = false; return; }
     $('#dlg').close();
-    toast((u.full_name || u.email) + ' is now ' + (r === 'team_lead' ? 'team lead of ' + teamName(team) : r === 'admin' ? 'an admin' : 'a viewer') + '.');
+    toast((nm || u.email) + ' is now ' + (r === 'team_lead' ? 'team lead of ' + teamName(team) : r === 'admin' ? 'an admin' : 'a viewer') + '.');
     S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
   } },
-    h('p', { class: 'mut', style: 'margin:0' }, u.email), field('Role', roleSel), teamField,
+    h('p', { class: 'mut', style: 'margin:0' }, u.email), field('Name', nameIn), field('Role', roleSel), teamField,
     h('p', { class: 'small mut', style: 'margin:0' }, 'Admins approve requests and run event ops. Team leads request events for their team. Viewers see the calendar only.'),
     err, h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg('Change role: ' + (u.full_name || u.email), [form]); dlgRedraw = null;
+  showDlg('Change name, role or team', [form]); dlgRedraw = null;
 }
 // Add or rename a team (FR-06).
 function teamForm(t) {
