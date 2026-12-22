@@ -10,4 +10,4 @@ export const SIGN_IN = { google: false, email: true };
 export const COMPANY_DOMAIN = 'firstcircle.com';
 export const QUEUE_MAX = 3;
 // Shown at the bottom of the app as "Test Build Version X.Y.Z". Matches the test-build-X.Y.Z branch of each release.
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.8.0';

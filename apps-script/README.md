@@ -8,6 +8,9 @@ that installs it, so that account must be able to **make changes to events** in 
 - Partnerships-only, cancelled, test and deleted events are removed from the calendars, or never added.
 - Each entry has the title, dates, time, venue, region and a link back to the event. Never queues, asks or amounts.
 - Every sync is in the web app's change history (Teams page). A failed sync shows on the event with **Retry sync**.
+- **New finds (CR-05):** each run also reads the upcoming entries in both calendars that the script did not create,
+  such as events added by hand or by the events scout, and lists them on the web app's **New finds** page.
+  Publishing a find takes over its entry, so it never shows twice. Entries also carry the event's notes.
 
 The script never sees the Supabase secret key. It uses its own **sync token**, which can only read the events to
 publish and report the results. The database keeps only a fingerprint of the token.
@@ -47,6 +50,12 @@ publish and report the results. The database keeps only a fingerprint of the tok
    and the **Google Calendar** line on an event in the web app.
 
 Add Gab as an editor of the script project (**Share** button) so someone else can manage it (OQ-05).
+
+## Updating the script
+
+When a new version of `Code.gs` comes out (for example with CR-05, New finds), open the script project, replace the
+contents of `Code.gs` with the new file, save, and run the database migration that comes with it. The Script Properties
+and the 5-minute trigger stay as they are.
 
 ## Day to day
 

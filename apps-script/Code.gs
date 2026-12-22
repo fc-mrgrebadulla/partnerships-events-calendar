@@ -5,6 +5,9 @@
  * which events changed (gcal_feed), writes them to the Metro Manila or Regional Google Calendar, then reports
  * each result back (gcal_report). The database decides what to publish; this script only does what it is told.
  *
+ * New finds (CR-05, UC 18): it then reads the upcoming entries in both calendars that it did not create, such as
+ * events added by hand or by the events scout, and sends them to the database (gcal_import) for admins to review.
+ *
  * Script Properties (Project Settings > Script Properties), see README.md:
  *   SUPABASE_URL   https://<project>.supabase.co
  *   SUPABASE_KEY   the Supabase publishable (anon) key, the same one the web app uses
@@ -29,6 +32,8 @@ function syncCalendars() {
     (feed.removals || []).forEach(function (r) { results.push(removeDeleted_(c, r)); });
     if (results.length) rpc_(c, 'gcal_report', { p_token: c.SYNC_TOKEN, p_results: results });
     console.log('Synced ' + results.length + ' item(s): ' + results.filter(function (r) { return !r.ok; }).length + ' failed.');
+    var found = importFinds_(c);
+    console.log('New finds: ' + found.added + ' added, ' + found.updated + ' updated, ' + found.removed + ' removed.');
   } finally {
     lock.releaseLock();
   }
@@ -57,6 +62,7 @@ function checkSetup() {
   });
   var feed = rpc_(c, 'gcal_feed', { p_token: c.SYNC_TOKEN });
   console.log('Database OK. Waiting to sync: ' + feed.events.length + ' event(s), ' + feed.removals.length + ' removal(s).');
+  if (feed.events.length && !('notes' in feed.events[0])) console.log('Note: run migration 20261222000007_event_finds.sql for New finds.');
 }
 
 /** Removes the 5-minute trigger. Entries already in the calendars stay. */
@@ -112,6 +118,7 @@ function removeDeleted_(c, r) {
 function entry_(c, e) {
   var link = c.APP_URL.replace(/\/+$/, '') + '/#e-' + e.event_id;
   var lines = [];
+  if (e.notes) lines.push(e.notes, ''); // FR-45 (CR-05): entries taken over from the calendars keep their details
   if (e.time_text) lines.push('Time: ' + e.time_text);
   lines.push('Region: ' + e.region);
   if (/^https:\/\//i.test(e.url || '')) lines.push('Event page: ' + e.url);
@@ -135,6 +142,84 @@ function entry_(c, e) {
     body.end = { date: addDays_(end, 1) }; // all-day end dates are exclusive
   }
   return body;
+}
+
+// ---------------------------------------------------------------- new finds (CR-05)
+
+/** Reads upcoming entries this script did not create, in both calendars, and sends them to the database. */
+function importFinds_(c) {
+  var read = [], entries = [], now = new Date().toISOString();
+  [['metro_manila', c.CAL_METRO], ['regional', c.CAL_REGIONAL]].forEach(function (cal) {
+    try {
+      var items = [], token = null;
+      do {
+        var page = Calendar.Events.list(cal[1], { timeMin: now, singleEvents: true, showDeleted: false, maxResults: 250, pageToken: token });
+        items = items.concat(page.items || []); token = page.nextPageToken;
+      } while (token);
+      items.forEach(function (it) {
+        var mine = it.extendedProperties && it.extendedProperties.private && it.extendedProperties.private.pecApp === APP_TAG;
+        if (!mine && it.status !== 'cancelled' && it.start) entries.push(findOf_(cal[0], it));
+      });
+      read.push(cal[0]); // only a calendar read in full can have its deleted entries removed
+    } catch (err) {
+      console.log('Could not read the ' + cal[0] + ' calendar for new finds: ' + msg_(err));
+    }
+  });
+  if (!read.length) return { added: 0, updated: 0, removed: 0 };
+  return rpc_(c, 'gcal_import', { p_token: c.SYNC_TOKEN, p_calendars: read, p_entries: entries });
+}
+
+/** A calendar entry as a find: dates in Manila time, suggested region and type, first https link, plain-text notes. */
+function findOf_(calendar, it) {
+  var title = String(it.summary || '').trim(), where = String(it.location || '').trim(), notes = plain_(it.description || '');
+  var start, end, time = null;
+  if (it.start.date) { start = it.start.date; end = addDays_(it.end && it.end.date || it.start.date, -1); }
+  else {
+    var a = manila_(it.start.dateTime), b = manila_(it.end && it.end.dateTime || it.start.dateTime);
+    start = a.date; end = b.date; time = a.time + ' to ' + b.time;
+  }
+  var parts = where.split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  var link = /https:\/\/[^\s<>"')\]]+/i.exec((it.description || '') + ' ' + where);
+  return {
+    calendar: calendar, gcal_event_id: it.id, title: title.slice(0, 200), start_date: start,
+    end_date: end > start ? end : null, time_text: time,
+    venue: (parts.length > 1 ? parts.slice(0, -1).join(', ') : where).slice(0, 150) || null,
+    city: parts.length > 1 ? parts[parts.length - 1].slice(0, 80) : null,
+    region: regionOf_(calendar, title + ' ' + where),
+    event_type: /\[member\]/i.test(title) ? 'Member' : 'Public',
+    url: link ? link[0].replace(/[.,;:]+$/, '').slice(0, 500) : null,
+    notes: notes ? notes.slice(0, 2000) : null,
+    gcal_updated_at: it.updated
+  };
+}
+
+var REGION_WORDS = [
+  ['Mindanao', /cagayan de oro|\bcdo\b|davao|general santos|gensan|zamboanga|butuan|iligan|mindanao|cotabato|surigao/i],
+  ['Cebu', /cebu|mandaue|lapu-?lapu/i],
+  ['Western Visayas (Iloilo, Bacolod)', /iloilo|bacolod|negros occidental|capiz|aklan|antique/i],
+  ['Other Visayas', /tacloban|leyte|samar|bohol|tagbilaran|dumaguete|negros oriental|visayas/i],
+  ['Central Luzon', /pampanga|clark|angeles|bulacan|malolos|tarlac|nueva ecija|cabanatuan|zambales|subic|olongapo|bataan/i],
+  ['North Luzon', /baguio|benguet|ilocos|laoag|vigan|la union|pangasinan|dagupan|isabela|tuguegarao|cagayan|nueva vizcaya/i],
+  ['South Luzon', /batangas|lipa|laguna|calamba|santa rosa|cavite|quezon province|lucena|naga|legazpi|albay|bicol|palawan|puerto princesa|mindoro/i]
+];
+function regionOf_(calendar, text) {
+  if (/\bonline\b|zoom|webinar|virtual/i.test(text)) return 'Online';
+  if (calendar === 'metro_manila') return 'Metro Manila';
+  for (var i = 0; i < REGION_WORDS.length; i++) if (REGION_WORDS[i][1].test(text)) return REGION_WORDS[i][0];
+  return null; // the admin picks the region when publishing
+}
+
+/** "2027-01-15T13:30:00+08:00" -> {date: "2027-01-15", time: "1:30 PM"} in Manila time (no daylight saving). */
+function manila_(dt) {
+  var d = new Date(new Date(dt).getTime() + 8 * 3600 * 1000), h = d.getUTCHours(), m = d.getUTCMinutes();
+  return { date: d.toISOString().slice(0, 10), time: (h % 12 || 12) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? ' AM' : ' PM') };
+}
+
+/** Calendar descriptions can hold simple HTML: keep the text only. */
+function plain_(html) {
+  return String(html).replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // ---------------------------------------------------------------- helpers

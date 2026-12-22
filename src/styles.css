@@ -153,3 +153,9 @@ button.linkish{border:0;background:none;color:var(--open);min-height:32px;paddin
 /* shared calendar sync status (CR-04) */
 .gcal{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
 .gcal .small{flex:1 1 200px;overflow-wrap:anywhere}
+/* New finds (CR-05) */
+.stack2{display:grid;gap:12px}
+.find{display:grid;gap:6px}
+.find .hd{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start}
+.find .hd b{overflow-wrap:anywhere}
+.find details summary{cursor:pointer;color:var(--teal)}

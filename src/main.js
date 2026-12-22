@@ -75,7 +75,7 @@ async function loadProfile() {
 async function loadAll() {
   const none = Promise.resolve({ data: [] }), viewer = role() === 'viewer';
   // Full request rows and decisions: Row Level Security returns only the user's own team's (admins: all).
-  const [teams, events, creqs, reqs, decs, people, ops, photos, pre, sync] = await Promise.all([
+  const [teams, events, creqs, reqs, decs, people, ops, photos, pre, sync, finds] = await Promise.all([
     sb.from('teams').select('*').order('sort_order'),
     sb.from('events').select('*').order('start_date'),
     viewer ? none : sb.rpc('calendar_requests'),
@@ -87,9 +87,11 @@ async function loadAll() {
     role() === 'admin' ? sb.from('pre_assignments').select('*').order('created_at') : none,
     role() === 'admin' ? sb.from('audit_log').select('entity_id, action, outcome, details, created_at').eq('entity_type', 'calendar_sync')
       .neq('action', 'calendar_sync.retry').order('created_at', { ascending: false }).limit(1000) : none,
+    role() === 'admin' ? sb.from('event_finds').select('*').order('start_date') : none,
   ]);
   for (const r of [teams, events, creqs, reqs, decs, people, ops, photos]) if (r.error) throw r.error;
   S.pre = pre.error ? [] : pre.data || []; // empty until migration 5 is run
+  S.finds = finds.error ? [] : finds.data || []; // empty until migration 7 is run (CR-05)
   S.sync = {}; // latest calendar sync result per event (CR-04)
   for (const a of sync.error ? [] : sync.data || []) if (!S.sync[a.entity_id]) S.sync[a.entity_id] = a;
   S.ops = Object.fromEntries((ops.data || []).map((o) => [o.event_id, o]));
@@ -121,7 +123,7 @@ function subscribe() {
   if (channel) return;
   // Live updates (NFR-19): any change the user may see triggers a quiet reload.
   channel = sb.channel('calendar-changes');
-  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams', 'pre_assignments']) {
+  for (const table of ['events', 'requests', 'decisions', 'event_ops', 'profiles', 'teams', 'pre_assignments', 'event_finds']) {
     channel.on('postgres_changes', { event: '*', schema: 'public', table }, scheduleReload);
   }
   channel.subscribe();
@@ -217,7 +219,8 @@ function signInError(error) {
 const ICONS = { calendar: 'M3 9h18M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
   approvals: 'M9 11l3 3 8-8M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h9', ops: 'M4 6h16M4 12h16M4 18h10',
   teams: 'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3',
-  my: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0' };
+  my: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  finds: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3M11 8v6M8 11h6' };
 function icon(k) {
   const ns = 'http://www.w3.org/2000/svg', sv = document.createElementNS(ns, 'svg'), pa = document.createElementNS(ns, 'path');
   sv.setAttribute('viewBox', '0 0 24 24'); sv.setAttribute('aria-hidden', 'true'); pa.setAttribute('d', ICONS[k] || ICONS.calendar); sv.append(pa); return sv;
@@ -228,7 +231,7 @@ function tabsFor() {
   if (isTL()) t.push(['my', 'My team']);
   if (isAdmin()) {
     const n = S.reqs.filter((r) => r.status === 'pending').length;
-    t.push(['approvals', 'Approvals', n], ['ops', 'Event ops'], ['teams', 'Teams']);
+    t.push(['approvals', 'Approvals', n], ['finds', 'New finds', newFinds().length], ['ops', 'Event ops'], ['teams', 'Teams']);
   }
   return t;
 }
@@ -296,7 +299,7 @@ function render() {
     h('div', { class: 'content' }, h('div', { id: 'msg', 'aria-live': 'polite' }), main)));
   // Keep the preview label from covering the page: reserve its height at the top.
   const tag = $('.preview-tag'); document.documentElement.style.setProperty('--pv-h', tag ? tag.offsetHeight + 16 + 'px' : '0px');
-  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, ops: viewOps, teams: viewTeams }[S.view] || viewCalendar;
+  const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, finds: viewFinds, ops: viewOps, teams: viewTeams }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
   drawMsg();
 }
@@ -557,13 +560,13 @@ function eventBody(e) {
 }
 // ------------------------------------------------------------------ add, edit, cancel and clear events (UC 09, FR-16 to FR-19, FR-22)
 const EVTYPES = ['Public', 'Member', 'Partner', 'Proposed by team'];
-function eventForm({ event: e, date }) {
-  const E = e || {}, inp = (v, at) => h('input', { value: v ?? '', ...at });
+function eventForm({ event: e, date, find }) {
+  const E = e || find || {}, inp = (v, at) => h('input', { value: v ?? '', ...at });
   const F = { title: inp(E.title, { required: true, maxlength: 200, placeholder: 'Event name' }),
     start_date: inp(E.start_date || date, { type: 'date', required: true }),
     end_date: inp(E.end_date, { type: 'date' }),
     time_text: inp(E.time_text, { maxlength: 60, placeholder: 'e.g. 9:00 AM to 5:00 PM' }),
-    region: h('select', {}, regionOpts(E.region || 'Metro Manila')),
+    region: h('select', {}, find && !find.region ? h('option', { value: '' }, 'Pick a region') : null, regionOpts(E.region || (find ? '' : 'Metro Manila'))),
     event_type: h('select', {}, EVTYPES.map((t) => h('option', { value: t, selected: t === (E.event_type || 'Public') || null }, t))),
     venue: inp(E.venue, { maxlength: 150, placeholder: 'Venue' }),
     city: inp(E.city, { maxlength: 80, placeholder: 'City' }),
@@ -571,26 +574,29 @@ function eventForm({ event: e, date }) {
     url: inp(E.url, { type: 'url', maxlength: 500, placeholder: 'https://' }),
     notes: h('textarea', { rows: '3', placeholder: 'What teams should know: audience, why it is worth attending, costs' }, E.notes || '') };
   const err = h('p', { class: 'err', hidden: true, role: 'alert' });
-  const label = e ? 'Save changes' : 'Add event', save = h('button', { type: 'submit', class: 'pri' }, label);
+  const label = e ? 'Save changes' : find ? 'Publish' : 'Add event', save = h('button', { type: 'submit', class: 'pri' }, label);
   const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; save.textContent = label; };
   const form = h('form', { class: 'dlg', style: 'padding:0', novalidate: true, onsubmit: async (ev) => {
     ev.preventDefault(); err.hidden = true;
     const row = {};
     for (const [k, el] of Object.entries(F)) row[k] = el.value.trim() || null;
     if (!row.title || !row.start_date) return fail('Add the name and date.');
+    if (!row.region) return fail('Pick a region.');
     if (row.end_date && row.end_date < row.start_date) return fail('The end date is before the start date.');
     if (row.end_date === row.start_date) row.end_date = null;
     if (row.url && !safeUrl(row.url)) return fail('The link must start with https://');
     if (e) { // only send what changed, so the change history stays readable
       for (const k of Object.keys(row)) if ((row[k] ?? null) === (e[k] ?? null)) delete row[k];
       if (!Object.keys(row).length) { $('#dlg').close(); return; }
-    } else { row.event_id = crypto.randomUUID(); row.created_by = S.session.user.id; }
+    } else if (!find) { row.event_id = crypto.randomUUID(); row.created_by = S.session.user.id; }
     save.disabled = true; save.textContent = 'Saving…';
-    const { error } = e ? await sb.from('events').update(row).eq('event_id', e.event_id) : await sb.from('events').insert(row);
+    let id = e?.event_id || row.event_id, error;
+    if (find) ({ data: id, error } = await sb.rpc('publish_find', { p_find_id: find.find_id, p: row }));
+    else ({ error } = e ? await sb.from('events').update(row).eq('event_id', e.event_id) : await sb.from('events').insert(row));
     if (error) return fail(errText(error));
     $('#dlg').close();
-    const id = e ? e.event_id : row.event_id;
-    toast(e ? 'Saved. The shared calendar updates within 5 minutes.' : 'Event added as Open. It goes on the shared calendar within 5 minutes.');
+    toast(e ? 'Saved. The shared calendar updates within 5 minutes.' : find ? 'Published as Open. The calendar entry is now the event\'s; it updates within 5 minutes.'
+      : 'Event added as Open. It goes on the shared calendar within 5 minutes.');
     await refresh().catch((x) => toast(errText(x), 1));
     location.hash = '#e-' + id;
   } },
@@ -600,9 +606,10 @@ function eventForm({ event: e, date }) {
     h('div', { class: 'f2' }, field('Venue', F.venue), field('City', F.city)),
     h('div', { class: 'f2' }, field('Type', F.event_type), field('Organizer', F.organizer)),
     field('Link', F.url), field('Notes for teams', F.notes),
-    e ? null : h('p', { class: 'small mut', style: 'margin:0' }, 'New events start as Open. Teams must be assigned by the Monday of the week before the event.'),
+    e ? null : h('p', { class: 'small mut', style: 'margin:0' }, (find ? 'Publishing takes over the entry in the ' + CALNAME[find.gcal_calendar] + ' calendar, so it is not listed twice. ' : '')
+      + 'New events start as Open. Teams must be assigned by the Monday of the week before the event.'),
     err, h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg(e ? 'Edit event' : 'Add event', [form]);
+  showDlg(e ? 'Edit event' : find ? 'Review and publish' : 'Add event', [form]);
   dlgRedraw = null; // a form is open: live updates must not wipe what the user typed
   F.title.focus();
 }
@@ -621,6 +628,47 @@ async function clearTests() {
   S.sel = null;
   toast('Cleared ' + data.events_deleted + ' test events and ' + data.proposals_deleted + ' test proposals.');
   await refresh().catch((x) => toast(errText(x), 1));
+}
+
+// ------------------------------------------------------------------ New finds from the shared calendars (CR-05, UC 18, FR-58 to FR-61)
+const findEnd = (f) => f.end_date || f.start_date;
+const newFinds = () => (S.finds || []).filter((f) => f.status === 'new' && findEnd(f) >= manilaToday());
+const words = (t) => new Set(String(t || '').toLowerCase().replace(/\[[^\]]*\]/g, ' ').replace(/\b20\d\d\b/g, ' ').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !['the', 'and', 'for', 'with'].includes(w)));
+function dupOf(f) { // same start date and a similar name (FR-61)
+  const a = words(f.title);
+  return S.events.find((e) => e.start_date === f.start_date && (() => {
+    const b = words(e.title); let n = 0; for (const w of a) if (b.has(w)) n++;
+    return n && n / Math.min(a.size, b.size) >= 0.5;
+  })());
+}
+function findCard(f) {
+  const dup = f.status === 'new' ? dupOf(f) : null;
+  return h('div', { class: 'card find' },
+    h('div', { class: 'hd' }, h('b', {}, f.title), h('span', { class: 'chip s-assigned' }, CALNAME[f.gcal_calendar] + ' calendar')),
+    h('div', { class: 'small' }, [fdr(f.start_date, f.end_date), f.time_text, [f.venue, f.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ')),
+    h('div', { class: 'small mut' }, 'Suggested: ' + (f.region || 'no region (pick one)') + ' · ' + f.event_type + ' · found ' + when(f.found_at)),
+    safeUrl(f.url) ? h('a', { href: safeUrl(f.url), target: '_blank', rel: 'noopener', class: 'small' }, 'Event page') : null,
+    f.notes ? h('details', {}, h('summary', { class: 'small' }, 'Description from the calendar'), h('p', { class: 'small', style: 'white-space:pre-wrap;margin:6px 0 0' }, f.notes)) : null,
+    dup ? h('p', { class: 'small', style: 'margin:0;color:var(--pend)' }, 'Possible duplicate of ', h('a', { href: '#e-' + dup.event_id }, dup.title),
+      '. If it is the same event, dismiss this find and delete the extra entry in Google Calendar.') : null,
+    h('div', { class: 'acts' }, f.status === 'new'
+      ? [h('button', { type: 'button', class: 'pri', onclick: () => eventForm({ find: f }) }, 'Review and publish'), h('button', { type: 'button', onclick: (ev) => findAction('dismiss_find', f, ev.currentTarget) }, 'Dismiss')]
+      : h('button', { type: 'button', onclick: (ev) => findAction('restore_find', f, ev.currentTarget) }, 'Restore')));
+}
+async function findAction(fn, f, btn) {
+  btn.disabled = true;
+  const { error } = await sb.rpc(fn, { p_find_id: f.find_id });
+  if (error) { btn.disabled = false; return toast(errText(error), 1); }
+  toast(fn === 'dismiss_find' ? 'Dismissed. It will not be listed again; the entry stays in Google Calendar.' : 'Restored to New finds.');
+  await refresh().catch((x) => toast(errText(x), 1));
+}
+function viewFinds() {
+  const list = newFinds(), gone = (S.finds || []).filter((f) => f.status === 'dismissed' && findEnd(f) >= manilaToday());
+  return [h('div', { class: 'ph' }, h('div', {}, h('h1', {}, 'New finds'),
+      h('p', {}, 'Events in the shared Google Calendars that are not in the app yet, such as those added by hand or by the events scout. Publish them so teams can request them, or dismiss them.'))),
+    list.length ? h('div', { class: 'stack2' }, list.map(findCard))
+      : h('div', { class: 'empty' }, (S.finds || []).length ? 'No new finds. The calendars are checked every 5 minutes.' : 'No finds yet. Once the calendar sync runs, entries added to the shared calendars outside the app show here.'),
+    gone.length ? h('details', { class: 'mo', style: 'margin-top:20px' }, h('summary', { class: 'mh' }, h('b', {}, 'Dismissed'), h('span', {}, String(gone.length))), h('div', { class: 'stack2' }, gone.map(findCard))) : null];
 }
 
 // Shared Google Calendar status for admins (CR-04, UC 15, FR-46).
@@ -1026,7 +1074,7 @@ async function loadAudit() {
   if (error) toast(errText(error), 1);
   if (S.view === 'teams') render();
 }
-const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment' };
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find' };
 const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
 function auditWhat(a) {
   const [ent, op] = a.action.split('.'), d = a.details || {};
@@ -1036,6 +1084,13 @@ function auditWhat(a) {
   if (ent === 'team') name = S.teams[a.entity_id]?.name || d.name?.new || d.name || '';
   if (ent === 'pre_assignment') { name = d.email || ''; if (op === 'delete' && !a.actor_id) return 'Pre-assignment used at first sign-in' + (name ? ': ' + name : ''); }
   if (ent === 'request' && !name) name = d.proposed_title?.new || d.proposed_title || '';
+  if (ent === 'event_find') {
+    const f = (S.finds || []).find((x) => x.find_id === a.entity_id), t = d.title?.new || d.title || f?.title || '';
+    const st = d.status?.new;
+    const what = op === 'insert' ? 'Found in the ' + (CALNAME[d.gcal_calendar] || 'shared') + ' calendar' : op === 'delete' ? 'Find removed (deleted in Google Calendar)'
+      : st === 'published' ? 'Find published' : st === 'dismissed' ? 'Find dismissed' : st === 'new' ? 'Find restored' : 'Find updated from the calendar';
+    return what + (t ? ': ' + t : '');
+  }
   if (ent === 'calendar_sync') {
     if (op === 'retry') return 'Calendar sync retry asked' + (name ? ': ' + name : d.events ? ' for ' + d.events + ' event' + (d.events === 1 ? '' : 's') : '');
     const cal = CALNAME[d.calendar] ? 'the ' + CALNAME[d.calendar] + ' calendar' : 'the shared calendar';
@@ -1047,6 +1102,7 @@ function auditWhat(a) {
 function auditDetails(a) {
   const d = { ...(a.details || {}) }, prev = d.preview; delete d.preview;
   for (const k of ['assigned_request_id', 'updated_by', 'created_by', 'submitted_by', 'decided_by', 'assigned_at', 'user_id', 'created_at']) delete d[k]; // internal IDs and times
+  if (a.entity_type === 'event_find') for (const k of ['event_id', 'decided_at', 'gcal_updated_at', 'found_at', 'notes', 'find_id', 'gcal_event_id']) delete d[k];
   const TEAMCOLS = ['team_id', 'assigned_team_id', 'preview_team_id', 'proposed_by_team_id'];
   const show = (v, k) => (v === null || v === undefined || v === '' ? '–' : TEAMCOLS.includes(k) ? teamName(v) || String(v)
     : (k === 'role' || k === 'preview_role') ? ROLELABEL[v] || v : typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -1055,6 +1111,7 @@ function auditDetails(a) {
   if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
     .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
   else if (a.entity_type === 'calendar_sync') txt = d.error || '';
+  else if (a.entity_type === 'event_find') txt = [fdr(d.start_date, d.end_date), d.venue].filter(Boolean).join(' · ');
   else txt = ['status', 'outcome', 'role', 'team_id', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
   if (prev) txt = '[In preview as ' + (prev.role === 'team_lead' ? 'team lead of ' + teamName(prev.team_id) : 'viewer') + '] ' + txt;
   return txt.length > 220 ? txt.slice(0, 220) + '…' : txt;
@@ -1218,6 +1275,7 @@ function tourSteps() {
     { view: 'my', sel: '#main', title: 'My team', body: 'Event packs for your team’s events: what was approved, the brief, the QR intake form and photo upload. Below them, your team’s requests, where you can resubmit or withdraw.' });
   if (isAdmin()) s.push(
     { view: 'calendar', sel: '.ph button.pri', title: 'Add an event', body: 'Add events here. Open any event to edit it, mark it cancelled or reopen it. Published events go to the shared Google Calendars within 5 minutes.' },
+    { view: 'finds', sel: '#main', title: 'New finds', body: 'Events found in the shared Google Calendars that are not in the app yet. Review and publish them, or dismiss them.' },
     { view: 'approvals', sel: '#main', title: 'Approvals', body: 'Waiting requests by event date. Approve all or part of a request, send it back with a note, or decline. Teams asking to drop and late events show here too.' },
     { view: 'ops', sel: '#main', title: 'Event ops', body: 'A checklist for each approved event, plus the QR intake link and the brief that the team sees in its pack.' },
     { view: 'teams', sel: '#main', title: 'Teams and people', body: 'Change roles and teams, pre-assign team leads and admins by email, and read the change history.' },
