@@ -6,6 +6,7 @@ flowchart LR
   T["Team Lead"]:::actor
   A["Partnerships Admin"]:::actor
   G["Google Calendar"]:::actor
+  SL["Slack"]:::actor
   T -. "is also a" .-> V
   A -. "is also a" .-> V
   subgraph SYS["Partnerships Events Calendar"]
@@ -28,6 +29,7 @@ flowchart LR
     U17(["UC 17 Manage account managers and send invites"]):::uc
     U18(["UC 18 Review new finds from the shared calendars"]):::uc
     U19(["UC 19 Send email notifications"]):::uc
+    U20(["UC 20 Post open events to Slack"]):::uc
   end
   V --- U1
   V --- U2
@@ -57,6 +59,8 @@ flowchart LR
   U9 -. "includes" .-> U19
   U10 -. "includes" .-> U19
   U11 -. "includes" .-> U19
+  A --- U20
+  U20 --- SL
   U15 --- G
   U17 --- G
   U18 --- G

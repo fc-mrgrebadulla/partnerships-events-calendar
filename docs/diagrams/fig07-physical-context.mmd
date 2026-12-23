@@ -8,6 +8,7 @@ flowchart LR
   E3["E3 Viewers (web browser)"]:::ent
   E4["E4 Google sign-in"]:::ent
   E5["E5 Google Calendar API"]:::ent
+  E6["E6 Slack API"]:::ent
   S(("0 Events Calendar web app (GitHub Pages + Supabase + Apps Script)")):::proc
   E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment, Account manager list, Invite request, Event details, Visibility setting, Test clear-out request, Find decision, Decision, Drop instruction, Ops update" --> S
   E2 -- "Sign-in details, Tutorial progress, Account manager list, Join request, Event proposal, Request change, Event photos" --> S
@@ -19,3 +20,5 @@ flowchart LR
   S -- "Role-based menu, Sign-in link, Tutorial steps, Published calendar view" --> E3
   S -- "Event listing, Event invite" --> E5
   E5 -- "Calendar entry ID, Invite result, Calendar entries" --> S
+  S -- "Event announcement" --> E6
+  E6 -- "Post result" --> S

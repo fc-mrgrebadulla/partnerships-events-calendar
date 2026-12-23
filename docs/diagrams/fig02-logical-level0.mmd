@@ -8,13 +8,14 @@ flowchart LR
   E3["E3 Viewer"]:::ent
   E4["E4 Identity Provider"]:::ent
   E5["E5 Shared Calendars"]:::ent
+  E6["E6 Slack"]:::ent
   P1("1.0 Manage Users and Access"):::proc
   P2("2.0 Manage Events"):::proc
   P3("3.0 Submit Requests and Proposals"):::proc
   P4("4.0 Review and Decide Requests"):::proc
   P5("5.0 Manage Event Ops and Packs"):::proc
   P6("6.0 Publish to Shared Calendars"):::proc
-  P7("7.0 Send Email Notifications"):::proc
+  P7("7.0 Send Notifications"):::proc
   D1[("D1 Profiles")]:::store
   D2[("D2 Teams")]:::store
   D3[("D3 Events")]:::store
@@ -114,3 +115,7 @@ flowchart LR
   P7 -- "Audit entry" --> D8
   P7 -- "Request email" --> E1
   P7 -- "Decision email" --> E2
+  D3 -- "Event record" --> P7
+  D8 -- "Audit entry" --> P7
+  P7 -- "Event announcement" --> E6
+  E6 -- "Post result" --> P7

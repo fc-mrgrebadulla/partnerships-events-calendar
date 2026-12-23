@@ -23,9 +23,11 @@ flowchart TB
     GC["Google Calendar API<br/>Metro Manila and Regional calendars"]:::ext
     AE["Apps Script email sender<br/>every 5 minutes"]:::ext
     GM["Gmail<br/>sends from Mike's account"]:::ext
+    SS["Apps Script Slack sender<br/>weekdays at 9 AM"]:::ext
     BK["Apps Script backup<br/>every Sunday night"]:::ext
     GD["Google Drive<br/>last four backups, admins only"]:::ext
   end
+  SK["Slack<br/>Mike's direct messages while testing, then the team leads' channel"]:::ext
   R -- "push to main" --> A
   A -- "publish site" --> P
   P -- "HTTPS: page files" --> U
@@ -43,6 +45,8 @@ flowchart TB
   AE -- "HTTPS: read queued emails, report results (token)" --> DB
   AE -- "send one email per person" --> GM
   GM -- "email with a link to the web app" --> U
+  SS -- "HTTPS: read open events, report results (token)" --> DB
+  SS -- "HTTPS: one post (bot token)" --> SK
   A -- "HTTPS: keep-awake check, twice a week" --> DB
   BK -- "HTTPS: read the backup file, report the result (token)" --> DB
   BK -- "save the zipped backup" --> GD

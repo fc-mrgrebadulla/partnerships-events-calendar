@@ -8,13 +8,14 @@ flowchart LR
   E3["E3 Viewers (web browser)"]:::ent
   E4["E4 Google sign-in"]:::ent
   E5["E5 Google Calendar API"]:::ent
+  E6["E6 Slack API"]:::ent
   P1("1.0 Sign-in and Teams pages (Apps Script + Supabase Auth)"):::proc
   P2("2.0 Calendar page and event form"):::proc
   P3("3.0 Request and proposal forms"):::proc
   P4("4.0 Approvals page (decide_request)"):::proc
   P5("5.0 Event ops and My team pages (Storage)"):::proc
   P6("6.0 Apps Script calendar sync"):::proc
-  P7("7.0 Apps Script email sender"):::proc
+  P7("7.0 Apps Script email and Slack senders"):::proc
   D1[("D1 profiles")]:::store
   D2[("D2 teams")]:::store
   D3[("D3 events")]:::store
@@ -114,3 +115,7 @@ flowchart LR
   P7 -- "Audit entry" --> D8
   P7 -- "Request email" --> E1
   P7 -- "Decision email" --> E2
+  D3 -- "Event record" --> P7
+  D8 -- "Audit entry" --> P7
+  P7 -- "Event announcement" --> E6
+  E6 -- "Post result" --> P7
