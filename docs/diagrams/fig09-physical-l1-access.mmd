@@ -6,8 +6,8 @@ flowchart TB
   E1["E1 Admins (web browser)"]:::ent
   E2["E2 Team Leads (web browser)"]:::ent
   E3["E3 Viewers (web browser)"]:::ent
-  E4["E4 Google sign-in (OAuth)"]:::ent
-  P11("1.1 Sign in with Google"):::proc
+  E4["E4 Google sign-in"]:::ent
+  P11("1.1 Sign in and stay signed in"):::proc
   P12("1.2 Create profile on first sign-in"):::proc
   P13("1.3 Load role and team"):::proc
   P14("1.4 Assign role and team"):::proc
@@ -24,6 +24,9 @@ flowchart TB
   E3 -- "Sign-in details" --> P11
   P11 -- "Sign-in request" --> E4
   E4 -- "Identity confirmation" --> P11
+  P11 -- "Sign-in link" --> E1
+  P11 -- "Sign-in link" --> E2
+  P11 -- "Sign-in link" --> E3
   P11 -- "New user identity" --> P12
   P11 -- "Session" --> P13
   P12 -- "Profile" --> D1

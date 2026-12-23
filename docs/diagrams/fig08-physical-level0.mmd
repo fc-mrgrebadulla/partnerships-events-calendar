@@ -6,9 +6,9 @@ flowchart LR
   E1["E1 Admins (web browser)"]:::ent
   E2["E2 Team Leads (web browser)"]:::ent
   E3["E3 Viewers (web browser)"]:::ent
-  E4["E4 Google sign-in (OAuth)"]:::ent
+  E4["E4 Google sign-in"]:::ent
   E5["E5 Google Calendar API"]:::ent
-  P1("1.0 Sign-in and Teams pages (Supabase Auth)"):::proc
+  P1("1.0 Sign-in and Teams pages (Apps Script + Supabase Auth)"):::proc
   P2("2.0 Calendar page and event form"):::proc
   P3("3.0 Request and proposal forms"):::proc
   P4("4.0 Approvals page (decide_request)"):::proc
@@ -31,9 +31,9 @@ flowchart LR
   E3 -- "Sign-in details, Tutorial progress" --> P1
   P1 -- "Sign-in request" --> E4
   E4 -- "Identity confirmation" --> P1
-  P1 -- "Role-based menu, Tutorial steps, Change history, Pending pre-assignments" --> E1
-  P1 -- "Role-based menu, Tutorial steps" --> E2
-  P1 -- "Role-based menu, Tutorial steps" --> E3
+  P1 -- "Role-based menu, Sign-in link, Tutorial steps, Change history, Pending pre-assignments" --> E1
+  P1 -- "Role-based menu, Sign-in link, Tutorial steps" --> E2
+  P1 -- "Role-based menu, Sign-in link, Tutorial steps" --> E3
   P1 -- "Profile" --> D1
   D1 -- "Profile" --> P1
   P1 -- "Team" --> D2

@@ -10,22 +10,28 @@ flowchart TB
     P["GitHub Pages<br/>static site (HTML, CSS, JS)"]:::svc
   end
   subgraph SB["Supabase project (Singapore)"]
-    AU["Auth<br/>Google sign-in, @firstcircle.com only"]:::svc
+    AU["Auth<br/>@firstcircle.com only"]:::svc
+    EF["Edge Function<br/>issues one-time sign-in codes"]:::svc
     DB[("PostgreSQL 17<br/>12 tables, Row Level Security")]:::svc
     RT["Realtime<br/>live updates"]:::svc
     ST["Storage<br/>private event-photos bucket"]:::svc
   end
   subgraph GG["Google"]
     GA["Google sign-in"]:::ext
-    AS["Apps Script<br/>calendar sync and invites, every 5 minutes"]:::ext
+    SP["Apps Script sign-in page<br/>First Circle accounts only"]:::ext
+    AS["Apps Script calendar sync<br/>events, invites and finds, every 5 minutes"]:::ext
     GC["Google Calendar API<br/>Metro Manila and Regional calendars"]:::ext
     GD["Google Drive<br/>encrypted backups, admins only"]:::ext
   end
   R -- "push to main" --> A
   A -- "publish site" --> P
   P -- "HTTPS: page files" --> U
-  U -- "HTTPS: sign in" --> AU
-  AU -- "OAuth" --> GA
+  U -- "HTTPS: open sign-in page" --> SP
+  SP -- "which account is this?" --> GA
+  SP -- "HTTPS: request a one-time code (secret)" --> EF
+  EF -- "create the code" --> AU
+  U -- "HTTPS: sign in with the code, or an email link" --> AU
+  DB -- "daily: end sign-ins unused for 30 days" --> AU
   U -- "HTTPS: read and write data" --> DB
   RT -- "WebSocket: changes" --> U
   U -- "HTTPS: upload and view photos" --> ST
