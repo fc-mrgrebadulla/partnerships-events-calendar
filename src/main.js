@@ -1231,7 +1231,7 @@ async function loadAudit() {
   if (error) toast(errText(error), 1);
   if (S.view === 'teams') render();
 }
-const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find', team_contact: 'Account manager', event_invite: 'Invite' };
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find', team_contact: 'Account manager', event_invite: 'Invite', backup: 'Backup' };
 const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
 function auditWhat(a) {
   const [ent, op] = a.action.split('.'), d = a.details || {};
@@ -1263,6 +1263,7 @@ function auditWhat(a) {
     name = name || d.title || '';
     return (a.outcome === 'failed' ? 'Calendar sync failed' : op === 'create' ? 'Added to ' + cal : op === 'remove' ? 'Removed from ' + cal : 'Updated in ' + cal) + (name ? ': ' + name : '');
   }
+  if (ent === 'backup') return a.outcome === 'failed' ? 'Weekly backup failed' : 'Weekly backup saved to Google Drive';
   return (ENTITY[ent] || ent) + ' ' + (VERB[op] || op) + (name ? ': ' + name : '');
 }
 function auditDetails(a) {
@@ -1281,6 +1282,7 @@ function auditDetails(a) {
   if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
     .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
   else if (a.entity_type === 'calendar_sync') txt = d.error || '';
+  else if (a.entity_type === 'backup') txt = d.error || [d.file, d.events != null ? d.events + ' events' : '', d.requests != null ? d.requests + ' requests' : ''].filter(Boolean).join(' · ');
   else if (a.entity_type === 'event_find') txt = [fdr(d.start_date, d.end_date), d.venue].filter(Boolean).join(' · ');
   else txt = ['status', 'outcome', 'role', 'team_id', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
   if (prev) txt = '[In preview as ' + (prev.role === 'team_lead' ? 'team lead of ' + teamName(prev.team_id) : 'viewer') + '] ' + txt;
@@ -1303,7 +1305,7 @@ function auditSection() {
         h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Details'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.slice(0, S.auditMore ? 100 : 25).map((a) => h('tr', {},
           h('td', { 'data-l': 'When' }, when(a.created_at)), h('td', { 'data-l': 'Who' }, a.actor_id ? S.people[a.actor_id] || 'Someone' : 'System'),
-          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' && a.entity_type !== 'calendar_sync' ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
+          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' && !['calendar_sync', 'backup'].includes(a.entity_type) ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
     list && list.length > 25 && !S.auditMore ? h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => { S.auditMore = true; render(); } }, 'Show more (' + list.length + ')')) : null,
     list && list.length === 100 && S.auditMore ? h('p', { class: 'small mut' }, 'Showing the latest 100 changes. Filter by person or event to see older ones.') : null);
 }

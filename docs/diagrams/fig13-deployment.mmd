@@ -6,7 +6,7 @@ flowchart TB
   U["User's browser<br/>laptop or phone"]:::user
   subgraph GH["GitHub"]
     R["Repository<br/>code, migrations, Apps Script source"]:::svc
-    A["GitHub Actions<br/>build, weekly backup, keep-awake"]:::svc
+    A["GitHub Actions<br/>build, keep-awake check"]:::svc
     P["GitHub Pages<br/>static site (HTML, CSS, JS)"]:::svc
   end
   subgraph SB["Supabase project (Singapore)"]
@@ -21,7 +21,8 @@ flowchart TB
     SP["Apps Script sign-in page<br/>First Circle accounts only"]:::ext
     AS["Apps Script calendar sync<br/>events, invites and finds, every 5 minutes"]:::ext
     GC["Google Calendar API<br/>Metro Manila and Regional calendars"]:::ext
-    GD["Google Drive<br/>encrypted backups, admins only"]:::ext
+    BK["Apps Script backup<br/>every Sunday night"]:::ext
+    GD["Google Drive<br/>last four backups, admins only"]:::ext
   end
   R -- "push to main" --> A
   A -- "publish site" --> P
@@ -37,8 +38,9 @@ flowchart TB
   U -- "HTTPS: upload and view photos" --> ST
   AS -- "HTTPS: read events, report results, send entries found (token)" --> DB
   AS -- "read entries; create, update, remove entries; add guests" --> GC
-  A -- "weekly pg_dump" --> DB
-  A -- "encrypted dump" --> GD
+  A -- "HTTPS: keep-awake check, twice a week" --> DB
+  BK -- "HTTPS: read the backup file, report the result (token)" --> DB
+  BK -- "save the zipped backup" --> GD
   style GH fill:#F6F8F8,stroke:#66787C
   style SB fill:#F6F8F8,stroke:#66787C
   style GG fill:#F6F8F8,stroke:#66787C
