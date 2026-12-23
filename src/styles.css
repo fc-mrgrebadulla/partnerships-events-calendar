@@ -118,6 +118,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 12px;displ
 .signin-card h1{margin:8px 0 0;font-size:24px}.signin-card p{margin:0}
 .signin-form{display:grid;gap:12px}.signin-form label{display:grid;gap:6px;font-weight:700;font-size:14px}
 .signin-form input{min-height:44px}
+.signin-card button{min-height:44px}.signin-or{text-align:center;padding-top:6px;border-top:1px solid var(--line)}
 .mut{color:var(--mut)}.small{font-size:13px}
 .signin-card .brand small{color:var(--mut)}
 .grid2{align-items:start}

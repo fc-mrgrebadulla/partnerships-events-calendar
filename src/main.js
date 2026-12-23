@@ -1,10 +1,12 @@
 // Partnerships Events Calendar: web app entry point.
 // Milestone 1: sign-in, role-based menu, live calendar (month grid, filters, coming up, event details).
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isAuthRetryableFetchError } from '@supabase/supabase-js';
 import QRious from 'qrious';
 import { SUPABASE_URL, SUPABASE_KEY, SIGN_IN, COMPANY_DOMAIN, QUEUE_MAX, APP_VERSION } from './config.js';
 import './styles.css';
 
+// Coming back from the Google sign-in page (CR-06): take the one-time code out of the address before anything else reads it.
+const signInReturn = takeSignInReturn();
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ------------------------------------------------------------------ helpers
@@ -199,18 +201,62 @@ function renderSignIn(note) {
     if (error) { err.textContent = signInError(error); err.hidden = false; return; }
     sent.textContent = 'Check your inbox at ' + v + ' and open the sign-in link on this device.'; sent.hidden = false;
   } }, h('label', {}, 'Work email', email), btn, sent);
-  const google = h('button', { type: 'button', class: 'pri', onclick: () => sb.auth.signInWithOAuth({ provider: 'google',
-    options: { redirectTo: location.origin + location.pathname, queryParams: { hd: COMPANY_DOMAIN, prompt: 'select_account' } } }) }, 'Sign in with Google');
+  const google = h('button', { type: 'button', class: 'pri', onclick: () => {
+    if (SIGN_IN.googlePage) { location.assign(SIGN_IN.googlePage + '?state=' + newSignInState()); return; }
+    sb.auth.signInWithOAuth({ provider: 'google',
+      options: { redirectTo: location.origin + location.pathname, queryParams: { hd: COMPANY_DOMAIN, prompt: 'select_account' } } });
+  } }, 'Sign in with Google');
+  const showGoogle = SIGN_IN.googlePage || SIGN_IN.google;
+  if (showGoogle) btn.classList.remove('pri');
+  signInCard(h('h1', {}, 'Sign in'),
+    h('p', { class: 'mut' }, 'Use your First Circle account.'),
+    err,
+    showGoogle ? google : null,
+    showGoogle && SIGN_IN.email ? h('p', { class: 'mut small signin-or' }, 'Trouble with Google? Get a sign-in link by email.') : null,
+    SIGN_IN.email ? form : null);
+}
+function signInCard(...kids) {
   $('#app').replaceChildren(h('main', { class: 'signin' },
     h('div', { class: 'signin-card' },
       h('div', { class: 'brand' }, h('img', { class: 'logo', src: import.meta.env.BASE_URL + 'logo.svg', alt: '', width: 30, height: 30 }), h('span', {}, 'Partnerships', h('small', {}, 'Events calendar'))),
-      h('h1', {}, 'Sign in'),
-      h('p', { class: 'mut' }, 'Use your First Circle account.'),
-      err,
-      SIGN_IN.google ? google : null,
-      SIGN_IN.google && SIGN_IN.email ? h('p', { class: 'mut small', style: 'text-align:center;margin:0' }, 'or') : null,
-      SIGN_IN.email ? form : null,
+      kids,
       h('p', { class: 'version' }, 'Test Build Version ' + APP_VERSION))));
+}
+// The device is still signed in, but the server can't be reached (FR-62): keep the sign-in and keep trying.
+function renderReconnect() {
+  signInCard(h('h1', {}, "Can't connect"),
+    h('p', { class: 'mut', role: 'status' }, "You're still signed in. The calendar opens as soon as the connection is back."),
+    h('button', { type: 'button', class: 'pri', onclick: () => location.reload() }, 'Try again'),
+    h('button', { type: 'button', onclick: signOut }, 'Sign out on this device'));
+}
+// Each Google sign-in gets a random value that only this browser knows. A code that comes back without it is refused,
+// so no one can sign this browser in to an account the user did not choose (NFR-39).
+const STATE_KEY = 'pec-signin-state', STATE_MINUTES = 15;
+function savedSignInState() {
+  try { const s = JSON.parse(localStorage.getItem(STATE_KEY)); return s && Date.now() - s.at < STATE_MINUTES * 6e4 ? s.v : null; } catch { return null; }
+}
+function newSignInState() {
+  const v = savedSignInState() || Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem(STATE_KEY, JSON.stringify({ v, at: Date.now() }));
+  return v;
+}
+function takeSignInReturn() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (!p.has('signin')) return null;
+  history.replaceState(null, '', location.pathname);
+  return { code: p.get('signin'), state: p.get('state') };
+}
+async function finishSignIn({ code, state }, current) {
+  const expected = savedSignInState();
+  localStorage.removeItem(STATE_KEY);
+  // A used or unknown code never signs anyone out: a device that is already signed in just carries on.
+  const refuse = (why) => (current ? start(current) : renderSignIn(why));
+  if (!expected || state !== expected) return refuse('This sign-in was not started in this browser, or took too long. Sign in again.');
+  signInCard(h('h1', {}, 'Signing you in…'));
+  const { data, error } = await sb.auth.verifyOtp({ token_hash: code, type: 'email' });
+  if (!error) return start(data.session);
+  refuse(isAuthRetryableFetchError(error) ? "Can't reach the server. Check your connection and sign in again."
+    : 'That sign-in has expired or was already used. Sign in again.');
 }
 function signInError(error) {
   const m = error?.message || '';
@@ -285,6 +331,7 @@ async function setPreview(r, teamId) {
 }
 function render() {
   if (!S.session) return renderSignIn();
+  if (S.offline) return renderReconnect();
   if (!S.profile) return renderSignIn('Your account could not be set up. Sign in with your First Circle account.');
   const tabs = tabsFor();
   // A page the role cannot see (even from a typed address or a reload) falls back to the Calendar (FR-48).
@@ -406,8 +453,8 @@ function viewSoon() {
 }
 async function signOut() {
   if (previewing()) await sb.rpc('end_preview'); // signing out ends a preview (FR-50)
-  await sb.auth.signOut();
-  S.session = null; S.profile = null; S.loaded = false;
+  await sb.auth.signOut({ scope: 'local' }); // this device only (FR-02): the user's other devices stay signed in
+  S.session = null; S.profile = null; S.loaded = false; S.offline = false;
   if (channel) { sb.removeChannel(channel); channel = null; }
   render();
 }
@@ -1454,22 +1501,45 @@ function drawTour() {
 
 // ------------------------------------------------------------------ boot
 async function start(session) {
-  S.session = session;
+  S.session = session; S.offline = false;
   if (!session) { render(); return; }
   try {
     await loadProfile();
     if (S.profile) { await loadAll(); subscribe(); }
-  } catch (e) { toast(errText(e), 1); }
+  } catch (e) {
+    // A lost connection never sends a signed-in user to the sign-in page (FR-62).
+    if (!S.profile || (!S.loaded && /fetch|network/i.test(e?.message || ''))) { S.offline = true; retryWhenBack(); }
+    else toast(errText(e), 1);
+  }
   route();
   // The tutorial starts on its own once per user (FR-08), never during a role preview.
-  if (S.profile && !S.profile.tutorial_completed && !previewing()) setTimeout(startTour, 400);
+  if (S.profile && !S.offline && !S.profile.tutorial_completed && !previewing()) setTimeout(startTour, 400);
 }
+// Still signed in but no connection: try again when the network returns, and every 30 seconds.
+let retrying = false;
+function retryWhenBack() {
+  if (retrying) return; retrying = true;
+  const again = () => { if (S.offline) location.reload(); };
+  addEventListener('online', again); setInterval(() => { if (navigator.onLine) again(); }, 30000);
+}
+let booted = false; // events during start-up are handled by boot() itself
 sb.auth.onAuthStateChange((event, session) => {
-  if (event === 'SIGNED_IN' && !S.session) start(session);
-  if (event === 'SIGNED_OUT') { S.session = null; render(); }
+  if (event === 'SIGNED_OUT') { S.session = null; S.offline = false; if (booted) render(); return; }
+  if (!booted || !session || !['SIGNED_IN', 'TOKEN_REFRESHED'].includes(event)) return;
+  if (!S.session || S.offline) start(session);
+  else if (session.user.id !== S.session.user.id) location.reload(); // another tab signed in to a different account
 });
-const { data } = await sb.auth.getSession();
-// A failed first sign-in (for example a non-company account) comes back with an error in the address.
-const hashErr = new URLSearchParams(location.hash.slice(1)).get('error_description') || new URLSearchParams(location.search).get('error_description');
-if (hashErr && !data.session) { history.replaceState(null, '', location.pathname); renderSignIn(signInError({ message: hashErr })); }
-else start(data.session);
+async function boot() {
+  // The client may retry a lost connection for up to 30 seconds: say so instead of showing "Loading" all that time.
+  const slow = setTimeout(() => signInCard(h('h1', {}, 'Connecting…'), h('p', { class: 'mut', role: 'status' }, 'This is taking longer than usual.')), 5000);
+  const { data, error } = await sb.auth.getSession();
+  clearTimeout(slow);
+  if (signInReturn) { await finishSignIn(signInReturn, data.session); booted = true; return; }
+  booted = true;
+  if (!data.session && error && isAuthRetryableFetchError(error)) { S.offline = true; retryWhenBack(); renderReconnect(); return; }
+  // A failed first sign-in (for example a non-company account) comes back with an error in the address.
+  const hashErr = new URLSearchParams(location.hash.slice(1)).get('error_description') || new URLSearchParams(location.search).get('error_description');
+  if (hashErr && !data.session) { history.replaceState(null, '', location.pathname); renderSignIn(signInError({ message: hashErr })); }
+  else start(data.session);
+}
+boot();

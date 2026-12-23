@@ -19,3 +19,4 @@ Screens from the current Partnerships Events Calendar artifact, rendered with it
 | uc13-event-pack.png | UC 13 View event pack and upload photos | My team event pack | Team Lead |
 | uc14-users-teams.png | UC 14 Manage users, roles and teams | Teams page (stand-in: roles are new in the web app) | Admin |
 | uc15-publish-calendars.png | UC 15 Publish events to Google Calendars | Viewer month view (stand-in: publishing is new in the web app) | Viewer |
+| uc01-sign-in-webapp.png | UC 01 Sign in and sign out | Web app: sign-in page with Google and the email link (CR-06) | Everyone |
