@@ -12,7 +12,7 @@ flowchart TB
   subgraph SB["Supabase project (Singapore)"]
     AU["Auth<br/>@firstcircle.com only"]:::svc
     EF["Edge Function<br/>issues one-time sign-in codes"]:::svc
-    DB[("PostgreSQL 17<br/>12 tables, Row Level Security")]:::svc
+    DB[("PostgreSQL 17<br/>13 tables, Row Level Security")]:::svc
     RT["Realtime<br/>live updates"]:::svc
     ST["Storage<br/>private event-photos bucket"]:::svc
   end
@@ -21,6 +21,8 @@ flowchart TB
     SP["Apps Script sign-in page<br/>First Circle accounts only"]:::ext
     AS["Apps Script calendar sync<br/>events, invites and finds, every 5 minutes"]:::ext
     GC["Google Calendar API<br/>Metro Manila and Regional calendars"]:::ext
+    AE["Apps Script email sender<br/>every 5 minutes"]:::ext
+    GM["Gmail<br/>sends from Mike's account"]:::ext
     BK["Apps Script backup<br/>every Sunday night"]:::ext
     GD["Google Drive<br/>last four backups, admins only"]:::ext
   end
@@ -38,6 +40,9 @@ flowchart TB
   U -- "HTTPS: upload and view photos" --> ST
   AS -- "HTTPS: read events, report results, send entries found (token)" --> DB
   AS -- "read entries; create, update, remove entries; add guests" --> GC
+  AE -- "HTTPS: read queued emails, report results (token)" --> DB
+  AE -- "send one email per person" --> GM
+  GM -- "email with a link to the web app" --> U
   A -- "HTTPS: keep-awake check, twice a week" --> DB
   BK -- "HTTPS: read the backup file, report the result (token)" --> DB
   BK -- "save the zipped backup" --> GD

@@ -13,6 +13,7 @@ flowchart LR
   D3[("D3 Events")]:::store
   D4[("D4 Requests")]:::store
   D5[("D5 Decisions")]:::store
+  D13[("D13 Email Notifications")]:::store
   E2 -- "Join request" --> P31
   D1 -- "Profile" --> P31
   D3 -- "Event record" --> P31
@@ -29,3 +30,9 @@ flowchart LR
   D4 -- "Request record" --> P35
   D5 -- "Decision record" --> P35
   P35 -- "Request status" --> E2
+  D1 -- "Profile" --> P32
+  P32 -- "Email notice" --> D13
+  P33 -- "Email notice" --> D13
+  D1 -- "Profile" --> P34
+  D3 -- "Event record" --> P34
+  P34 -- "Email notice" --> D13

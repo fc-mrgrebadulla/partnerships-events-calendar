@@ -76,6 +76,14 @@ erDiagram
     uuid event_id FK
     uuid decided_by FK
   }
+  email_notifications {
+    uuid notification_id PK
+    notification_kind kind
+    uuid request_id FK
+    uuid recipient_id FK
+    uuid actor_id FK
+    notification_status status
+  }
   audit_log {
     bigint audit_id PK
     uuid actor_id FK
@@ -110,3 +118,6 @@ erDiagram
   events ||--o| event_ops : "has"
   events ||--o{ event_photos : "has"
   events |o--o{ audit_log : "is logged in"
+  requests ||--o{ email_notifications : "is emailed about"
+  profiles ||--o{ email_notifications : "receives"
+  profiles |o--o{ email_notifications : "causes"

@@ -27,6 +27,7 @@ flowchart LR
     U16(["UC 16 Preview the app as another role"]):::uc
     U17(["UC 17 Manage account managers and send invites"]):::uc
     U18(["UC 18 Review new finds from the shared calendars"]):::uc
+    U19(["UC 19 Send email notifications"]):::uc
   end
   V --- U1
   V --- U2
@@ -48,6 +49,14 @@ flowchart LR
   T --- U17
   U9 -. "includes" .-> U15
   U10 -. "includes" .-> U15
+  U4 -. "includes" .-> U19
+  U5 -. "includes" .-> U19
+  U6 -. "includes" .-> U19
+  U7 -. "includes" .-> U19
+  U8 -. "includes" .-> U19
+  U9 -. "includes" .-> U19
+  U10 -. "includes" .-> U19
+  U11 -. "includes" .-> U19
   U15 --- G
   U17 --- G
   U18 --- G

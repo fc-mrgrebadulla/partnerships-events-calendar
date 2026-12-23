@@ -14,6 +14,7 @@ flowchart LR
   P4("4.0 Approvals page (decide_request)"):::proc
   P5("5.0 Event ops and My team pages (Storage)"):::proc
   P6("6.0 Apps Script calendar sync"):::proc
+  P7("7.0 Apps Script email sender"):::proc
   D1[("D1 profiles")]:::store
   D2[("D2 teams")]:::store
   D3[("D3 events")]:::store
@@ -26,6 +27,7 @@ flowchart LR
   D10[("D10 team_contacts")]:::store
   D11[("D11 event_invites")]:::store
   D12[("D12 event_finds")]:::store
+  D13[("D13 email_notifications")]:::store
   E1 -- "Sign-in details, Tutorial progress, Role and team assignment, Team details, Preview choice, Role pre-assignment, Account manager list" --> P1
   E2 -- "Sign-in details, Tutorial progress, Account manager list" --> P1
   E3 -- "Sign-in details, Tutorial progress" --> P1
@@ -101,3 +103,14 @@ flowchart LR
   D11 -- "Invite" --> P6
   P6 -- "Event record" --> D3
   P6 -- "Audit entry" --> D8
+  D1 -- "Profile" --> P2
+  D1 -- "Profile" --> P4
+  P2 -- "Email notice" --> D13
+  P3 -- "Email notice" --> D13
+  P4 -- "Email notice" --> D13
+  D13 -- "Email notice" --> P7
+  P7 -- "Email notice" --> D13
+  D1 -- "Profile" --> P7
+  P7 -- "Audit entry" --> D8
+  P7 -- "Request email" --> E1
+  P7 -- "Decision email" --> E2

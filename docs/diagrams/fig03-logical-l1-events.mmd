@@ -12,12 +12,14 @@ flowchart LR
   P24("2.4 Display and Filter Calendar"):::proc
   P25("2.5 Clear Test Entries"):::proc
   P26("2.6 Review New Finds"):::proc
+  D1[("D1 Profiles")]:::store
   D3[("D3 Events")]:::store
   D4[("D4 Requests")]:::store
   D5[("D5 Decisions")]:::store
   D6[("D6 Event Ops")]:::store
   D8[("D8 Audit Log")]:::store
   D12[("D12 Event Finds")]:::store
+  D13[("D13 Email Notifications")]:::store
   E1 -- "Event details" --> P21
   P21 -- "Event record" --> D3
   P21 -- "Audit entry" --> D8
@@ -51,3 +53,8 @@ flowchart LR
   P26 -- "Event record" --> D3
   P26 -- "Find" --> D12
   P26 -- "Audit entry" --> D8
+  D1 -- "Profile" --> P22
+  D4 -- "Request record" --> P22
+  P22 -- "Email notice" --> D13
+  D1 -- "Profile" --> P23
+  P23 -- "Email notice" --> D13
