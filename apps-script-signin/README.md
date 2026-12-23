@@ -45,7 +45,7 @@ only the email link works until someone else deploys it (OQ-12).
 
 | What you see | What to do |
 | --- | --- |
-| `Supabase answered 401: Wrong sign-in secret.` | The two copies of `SIGNIN_SECRET` differ. Paste the same value in both places. |
+| `Supabase answered 401: Wrong sign-in secret.` | The two copies of `SIGNIN_SECRET` differ. The SQL in step 2 gives a new value every time it runs, so run it once and paste that one result in both places. |
 | `Supabase answered 401` with other text | "Verify JWT" is still on (step 5). |
 | `Supabase answered 404` | The function's name is not exactly `signin-code`. |
 | `Supabase answered 500` | `SIGNIN_SECRET` is missing in Supabase or too short (step 3). |

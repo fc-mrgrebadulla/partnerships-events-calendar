@@ -40,7 +40,7 @@ function serviceHeaders(): Record<string, string>[] {
 export async function handle(req: Request): Promise<Response> {
   if (req.method !== 'POST') return reply(405, { error: 'Not allowed.' });
 
-  const expected = Deno.env.get('SIGNIN_SECRET') || '';
+  const expected = (Deno.env.get('SIGNIN_SECRET') || '').trim(); // ignore a space or line break from pasting
   if (expected.length < 32) return reply(500, { error: 'SIGNIN_SECRET is missing or too short.' });
   if (!(await sameSecret(req.headers.get('x-signin-secret') || '', expected))) {
     return reply(401, { error: 'Wrong sign-in secret.' });
