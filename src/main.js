@@ -246,6 +246,19 @@ function takeSignInReturn() {
   history.replaceState(null, '', location.pathname);
   return { code: p.get('signin'), state: p.get('state') };
 }
+// A link from an email or the shared calendar opens one page. Signing in replaces the address, so the page is remembered
+// and opened afterwards (FR-67). A sign-in link by email lasts an hour, so the page is kept that long.
+const PAGE_KEY = 'pec-open-after-signin', PAGE_MINUTES = 60;
+function rememberPage() {
+  const page = location.hash.slice(1);
+  if (/^(e-[0-9a-f-]{36}|my|approvals|finds|ops|teams)$/.test(page)) localStorage.setItem(PAGE_KEY, JSON.stringify({ page, at: Date.now() }));
+}
+function openRememberedPage() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PAGE_KEY)); } catch { /* not ours */ }
+  localStorage.removeItem(PAGE_KEY);
+  if (saved && !location.hash.slice(1) && Date.now() - saved.at < PAGE_MINUTES * 6e4) history.replaceState(null, '', '#' + saved.page);
+}
 async function finishSignIn({ code, state }, current) {
   const expected = savedSignInState();
   localStorage.removeItem(STATE_KEY);
@@ -1231,7 +1244,9 @@ async function loadAudit() {
   if (error) toast(errText(error), 1);
   if (S.view === 'teams') render();
 }
-const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find', team_contact: 'Account manager', event_invite: 'Invite', backup: 'Backup' };
+const ENTITY = { event: 'Event', request: 'Request', decision: 'Decision', profile: 'Person', team: 'Team', event_ops: 'Event ops', calendar_sync: 'Calendar sync', pre_assignment: 'Pre-assignment', event_find: 'New find', team_contact: 'Account manager', event_invite: 'Invite', backup: 'Backup', email_notification: 'Email' };
+const MAILKIND = { new_request: 'New request', new_proposal: 'New proposal', resubmitted: 'Resubmitted request', drop_asked: 'Drop request', withdrawn: 'Withdrawn request',
+  approved: 'Approved', approved_changes: 'Approved with changes', declined: 'Declined', sent_back: 'Sent back for changes', team_dropped: 'Team dropped', event_cancelled: 'Event cancelled' };
 const VERB = { insert: 'added', update: 'changed', delete: 'deleted' };
 function auditWhat(a) {
   const [ent, op] = a.action.split('.'), d = a.details || {};
@@ -1263,6 +1278,7 @@ function auditWhat(a) {
     name = name || d.title || '';
     return (a.outcome === 'failed' ? 'Calendar sync failed' : op === 'create' ? 'Added to ' + cal : op === 'remove' ? 'Removed from ' + cal : 'Updated in ' + cal) + (name ? ': ' + name : '');
   }
+  if (ent === 'email_notification') return 'Email failed: ' + (MAILKIND[d.kind] || 'notification') + (d.email ? ' to ' + d.email : '') + (name || d.title ? ' · ' + (name || d.title) : '');
   if (ent === 'backup') return a.outcome === 'failed' ? 'Weekly backup failed' : 'Weekly backup saved to Google Drive';
   return (ENTITY[ent] || ent) + ' ' + (VERB[op] || op) + (name ? ': ' + name : '');
 }
@@ -1281,7 +1297,7 @@ function auditDetails(a) {
   let txt;
   if (a.action.endsWith('.update')) txt = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && 'new' in v)
     .map(([k, v]) => label(k) + ': ' + show(v.old, k) + ' → ' + show(v.new, k)).join('; ');
-  else if (a.entity_type === 'calendar_sync') txt = d.error || '';
+  else if (a.entity_type === 'calendar_sync' || a.entity_type === 'email_notification') txt = d.error || '';
   else if (a.entity_type === 'backup') txt = d.error || [d.file, d.events != null ? d.events + ' events' : '', d.requests != null ? d.requests + ' requests' : ''].filter(Boolean).join(' · ');
   else if (a.entity_type === 'event_find') txt = [fdr(d.start_date, d.end_date), d.venue].filter(Boolean).join(' · ');
   else txt = ['status', 'outcome', 'role', 'team_id', 'kind', 'title', 'name'].filter((k) => d[k] !== undefined && d[k] !== null).map((k) => label(k) + ': ' + show(d[k], k)).join('; ');
@@ -1305,7 +1321,7 @@ function auditSection() {
         h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Details'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.slice(0, S.auditMore ? 100 : 25).map((a) => h('tr', {},
           h('td', { 'data-l': 'When' }, when(a.created_at)), h('td', { 'data-l': 'Who' }, a.actor_id ? S.people[a.actor_id] || 'Someone' : 'System'),
-          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' && !['calendar_sync', 'backup'].includes(a.entity_type) ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
+          h('td', { 'data-l': 'What' }, auditWhat(a) + (a.outcome === 'failed' && !['calendar_sync', 'backup', 'email_notification'].includes(a.entity_type) ? ' (failed)' : '')), h('td', { 'data-l': 'Details', class: 'small' }, auditDetails(a))))))),
     list && list.length > 25 && !S.auditMore ? h('div', { class: 'acts' }, h('button', { type: 'button', onclick: () => { S.auditMore = true; render(); } }, 'Show more (' + list.length + ')')) : null,
     list && list.length === 100 && S.auditMore ? h('p', { class: 'small mut' }, 'Showing the latest 100 changes. Filter by person or event to see older ones.') : null);
 }
@@ -1504,7 +1520,8 @@ function drawTour() {
 // ------------------------------------------------------------------ boot
 async function start(session) {
   S.session = session; S.offline = false;
-  if (!session) { render(); return; }
+  if (!session) { rememberPage(); render(); return; }
+  openRememberedPage();
   try {
     await loadProfile();
     if (S.profile) { await loadAll(); subscribe(); }

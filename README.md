@@ -13,11 +13,12 @@ Front end: Vite (plain JavaScript) on GitHub Pages. Back end: Supabase (Postgres
 | `apps-script/` | The Google Apps Script that syncs events to the shared Google Calendars (CR-04). See `apps-script/README.md` |
 | `apps-script-signin/` | The Google Apps Script behind **Sign in with Google** (CR-06). See `apps-script-signin/README.md` |
 | `apps-script-backup/` | The Google Apps Script that saves a weekly database backup to Google Drive, and how to restore one. See `apps-script-backup/README.md` |
+| `apps-script-email/` | The Google Apps Script that emails admins and team leads about requests and decisions (CR-07). See `apps-script-email/README.md` |
 | `supabase/functions/signin-code/` | The Supabase Edge Function that issues one-time sign-in codes (CR-06) |
 | `docs/` | Diagrams and screenshots used in the system documentation |
 
 `src/config.js` holds only the Supabase project URL and the **publishable** key, which are safe to make public.
-Never put the secret key, the service_role key, the database password, the calendar sync token, the backup token or the sign-in secret in this repository.
+Never put the secret key, the service_role key, the database password, the calendar sync token, the backup token, the email token or the sign-in secret in this repository.
 
 ## Setting up Supabase (once)
 
