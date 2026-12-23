@@ -44,6 +44,7 @@ const STLABEL = { reserved: 'Partnerships only', open: 'Open', pending: 'Pending
 // Messages survive a page redraw: they live in state and drawMsg() puts them back after render().
 let msg = null;
 function toast(text, bad) {
+  if (!S.session) return; // the sign-in page has its own message
   msg = { text, bad };
   clearTimeout(toast.t); toast.t = setTimeout(() => { msg = null; drawMsg(); }, bad ? 9000 : 4500);
   drawMsg();
@@ -136,8 +137,67 @@ function subscribe() {
 }
 function errText(e) {
   const m = e?.message || String(e || '');
+  if (!S.session && /permission denied|jwt/i.test(m)) return 'Your sign-in ended. Sign in again.';
   if (/fetch|network/i.test(m)) return "Can't reach the server. Check your connection and try again.";
   return m || 'Something went wrong. Try again.';
+}
+
+// ------------------------------------------------------------------ keeping what was typed (NFR-31)
+// Text typed straight on a page, and photos chosen but not uploaded, stay in place when a live update redraws the page.
+const typed = new Map(), picked = new Map(), uploading = new Map();
+function keep(key, el) {
+  el.dataset.keep = key; el.dataset.was = el.value;
+  if (typed.has(key)) el.value = typed.get(key);
+  el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => (el.value === el.dataset.was ? typed.delete(key) : typed.set(key, el.value)));
+  return el;
+}
+// Saved: stop keeping it, unless the person typed more while it was being saved.
+const forget = (...saved) => { for (const [el, v] of saved) { el.dataset.was = v; if (el.value === v) typed.delete(el.dataset.keep); } };
+// If the sign-in ends while someone is typing, their work is kept on this device for an hour and put back after they sign in.
+const DRAFT_KEY = 'pec-draft', DRAFT_MINUTES = 60;
+let dlgSpec = null; // how to open the current form again
+const fieldsOf = (form) => [...form.querySelectorAll('input,textarea,select')];
+function saveDraft() {
+  const form = $('#dlg').open && dlgSpec ? $('#dlg form') : null;
+  if (!form && !typed.size) return false;
+  const values = form && fieldsOf(form).map((f) => (f.type === 'checkbox' ? f.checked : f.value));
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ user: S.session.user.id, at: Date.now(), page: S.view, typed: [...typed], form: form && { ...dlgSpec, values } })); return true; } catch { return false; }
+}
+function restoreDraft() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch { /* not ours */ }
+  if (!d || d.user !== S.session.user.id || Date.now() - d.at > DRAFT_MINUTES * 6e4) { localStorage.removeItem(DRAFT_KEY); return false; }
+  if (d.typed.length) { if (tabsFor().some(([k]) => k === d.page)) { S.view = d.page; history.replaceState(null, '', '#' + d.page); } for (const [k, v] of d.typed) typed.set(k, v); render(); }
+  if (!d.form) { localStorage.removeItem(DRAFT_KEY); toast('What you typed is back. Check it, then save.'); return true; }
+  if (REOPEN[d.form.k](d.form) === false) { localStorage.removeItem(DRAFT_KEY); toast('The form you had open can no longer be sent, because the event or request has changed.', 1); return false; }
+  const fields = fieldsOf($('#dlg form')); // the draft stays saved until this form is sent or closed
+  if (fields.length === d.form.values.length) fields.forEach((f, i) => {
+    const v = d.form.values[i], was = f.value;
+    if (f.type === 'checkbox') f.checked = v; else { f.value = v; if (f.tagName === 'SELECT' && f.selectedIndex < 0) f.value = was; }
+    f.dispatchEvent(new Event('change'));
+  });
+  $('#dlg form').prepend(h('p', { class: 'small', role: 'status', style: 'margin:0;background:var(--openbg);color:var(--open);padding:8px 12px;border-radius:10px' }, 'What you typed before your sign-in ended is back. Check it, then send it.'));
+  (fields.find((f) => f.tagName === 'TEXTAREA') || fields.find((f) => f.type !== 'checkbox'))?.focus(); // not on Close, where Enter would drop it
+  return true;
+}
+const REOPEN = {
+  request: (d) => { const event = S.events.find((e) => e.event_id === d.event), edit = S.reqs.find((r) => r.request_id === d.edit);
+    if ((d.event && !event) || (d.edit && edit?.status !== 'revise') || !(isTL() || (isAdmin() && d.admin))) return false;
+    requestForm({ kind: d.kind, event, edit, admin: d.admin, id: d.id }); },
+  event: (d) => { const event = S.events.find((e) => e.event_id === d.event), find = newFinds().find((f) => f.find_id === d.find);
+    if (!isAdmin() || (d.event && !event) || (d.find && !find)) return false;
+    eventForm({ event, find, id: d.id }); },
+  decide: (d) => { const q = S.reqs.find((x) => x.request_id === d.id); if (!isAdmin() || !['pending', 'revise'].includes(q?.status)) return false; decideForm(q); },
+  am: (d) => { const c = (S.contacts || []).find((x) => x.contact_id === d.id); if (role() === 'viewer' || !S.teams[d.team] || (d.id && !c)) return false; amForm(d.team, c); },
+  pre: (d) => { const x = S.pre.find((y) => y.pre_assignment_id === d.id); if (!isAdmin() || !x) return false; preEdit(x); },
+  user: (d) => { const u = S.users.find((y) => y.user_id === d.id); if (!isAdmin() || !u) return false; userForm(u); },
+  team: (d) => { if (!isAdmin() || (d.id && !S.teams[d.id])) return false; teamForm(S.teams[d.id]); },
+};
+// A second click on the same button does nothing while the first one is still being saved.
+const running = new Set();
+async function once(key, fn) {
+  if (running.has(key)) return; running.add(key);
+  try { await fn(); } finally { running.delete(key); }
 }
 
 // ------------------------------------------------------------------ status logic
@@ -343,7 +403,8 @@ async function setPreview(r, teamId) {
   return true;
 }
 function render() {
-  if (!S.session) return renderSignIn();
+  if (!S.session) return renderSignIn(S.ended);
+  const at = document.activeElement?.dataset?.keep, sel = at && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   if (S.offline) return renderReconnect();
   if (!S.profile) return renderSignIn('Your account could not be set up. Sign in with your First Circle account.');
   const tabs = tabsFor();
@@ -365,6 +426,8 @@ function render() {
   const tag = $('.preview-tag'); document.documentElement.style.setProperty('--pv-h', tag ? tag.offsetHeight + 16 + 'px' : '0px');
   const view = { calendar: viewCalendar, my: viewMy, approvals: viewApprovals, finds: viewFinds, ops: viewOps, teams: viewTeams }[S.view] || viewCalendar;
   main.replaceChildren(...[view()].flat(9).filter(Boolean));
+  const el = at && $('[data-keep="' + CSS.escape(at) + '"]'); // the cursor stays where the person was typing
+  if (el) { el.focus({ preventScroll: true }); if (sel[0] != null) el.setSelectionRange(...sel); }
   drawMsg();
 }
 // My team (UC 06, UC 11, FR-41, FR-42): event packs for the team's events, then its requests and proposals.
@@ -394,8 +457,9 @@ function packCard(e) {
   const o = S.ops[e.event_id] || {}, ar = S.reqs.find((r) => r.request_id === e.assigned_request_id);
   const done = CHECK.filter(([k]) => o['chk_' + k]).length, qr = safeUrl(o.qr_url);
   const photos = S.photos.filter((p) => p.event_id === e.event_id && p.uploaded_by === S.session.user.id);
-  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif', multiple: true, 'aria-label': 'Choose photos', style: 'max-width:320px' });
-  const up = h('button', { type: 'button', onclick: () => uploadPhotos(e, file, up) }, 'Upload photos');
+  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif', multiple: true, 'aria-label': 'Choose photos', style: 'max-width:320px', disabled: uploading.has(e.event_id), onchange: () => picked.set(e.event_id, file.files) });
+  if (picked.has(e.event_id)) file.files = picked.get(e.event_id);
+  const up = h('button', { type: 'button', 'data-up': e.event_id, disabled: uploading.has(e.event_id), onclick: () => uploadPhotos(e, file) }, uploading.get(e.event_id) || 'Upload photos');
   return h('div', { class: 'card' },
     h('h3', {}, h('a', { href: '#e-' + e.event_id }, e.title)),
     h('div', { class: 'meta' }, [fdr(e.start_date, e.end_date), e.time_text, [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ')),
@@ -418,7 +482,7 @@ function qrImg(url) {
 // Photos are shrunk in the browser before upload (NFR-10): longest side 1600 px, JPEG, about 300 KB.
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], MAX_PX = 1600, TARGET_BYTES = 300 * 1024;
 async function shrink(f) {
-  const bmp = await createImageBitmap(f);
+  const bmp = await createImageBitmap(f).catch(() => { throw new Error('this file cannot be opened as a photo'); });
   let blob;
   // Try 1600 px first; if a photo is still too heavy at the lowest quality, try 1280 px.
   for (const px of [MAX_PX, 1280]) {
@@ -433,16 +497,19 @@ async function shrink(f) {
   bmp.close?.();
   return blob; // still a little over: upload it anyway, well under the 10 MB limit
 }
-async function uploadPhotos(e, input, btn) {
+async function uploadPhotos(e, input) {
   const files = [...input.files];
+  if (uploading.has(e.event_id)) return;
   if (!files.length) return toast('Choose one or more photos first.', 1);
-  if (files.length > 20) return toast('Upload up to 20 photos at a time.', 1);
+  if (files.length > 15) return toast('Upload up to 15 photos at a time.', 1); // FR-42
   const bad = files.filter((f) => !PHOTO_TYPES.includes(f.type));
   if (bad.length) return toast(bad[0].name + ' is not a photo. Use JPEG, PNG, WebP or GIF.', 1);
-  btn.disabled = true; input.disabled = true;
+  input.disabled = true;
+  // The page may be redrawn while photos upload, so the button is looked up each time.
+  const say = (t) => { t ? uploading.set(e.event_id, t) : uploading.delete(e.event_id); const b = $('[data-up="' + e.event_id + '"]'); if (b) { b.textContent = t || 'Upload photos'; b.disabled = !!t; } };
   let ok = 0; const failed = [];
   for (const [i, f] of files.entries()) {
-    btn.textContent = 'Uploading ' + (i + 1) + ' of ' + files.length + '…';
+    say('Uploading ' + (i + 1) + ' of ' + files.length + '…');
     try {
       const blob = await shrink(f);
       if (!blob) throw new Error('could not read the photo');
@@ -455,7 +522,7 @@ async function uploadPhotos(e, input, btn) {
       ok++;
     } catch (x) { failed.push(f.name + ' (' + errText(x) + ')'); }
   }
-  btn.disabled = false; input.disabled = false; btn.textContent = 'Upload photos'; input.value = '';
+  say(null); picked.delete(e.event_id); input.disabled = false; input.value = '';
   if (failed.length) toast((ok ? ok + ' uploaded. ' : '') + 'Not uploaded: ' + failed.join('; '), 1);
   else toast(ok + ' photo' + (ok > 1 ? 's' : '') + ' uploaded. Partnerships can see them.');
   await refresh().catch((x) => toast(errText(x), 1));
@@ -464,21 +531,28 @@ function viewSoon() {
   const names = { my: 'My team', approvals: 'Approvals', ops: 'Event ops', teams: 'Teams' };
   return [h('div', { class: 'bar' }, h('h2', {}, names[S.view])), h('div', { class: 'empty' }, 'This page is being built. It arrives in the next update.')];
 }
-async function signOut() {
-  if (previewing()) await sb.rpc('end_preview'); // signing out ends a preview (FR-50)
-  await sb.auth.signOut({ scope: 'local' }); // this device only (FR-02): the user's other devices stay signed in
+let leaving = false; // signing out on purpose keeps nothing on this device
+function clearSession() {
   S.session = null; S.profile = null; S.loaded = false; S.offline = false;
   if (channel) { sb.removeChannel(channel); channel = null; }
+  typed.clear(); picked.clear();
+}
+async function signOut() {
+  leaving = true; localStorage.removeItem(DRAFT_KEY); S.ended = null;
+  if (previewing()) await sb.rpc('end_preview'); // signing out ends a preview (FR-50)
+  await sb.auth.signOut({ scope: 'local' }); // this device only (FR-02): the user's other devices stay signed in
+  leaving = false; clearSession();
   render();
 }
 function route() {
-  const hsh = location.hash.slice(1);
+  const hsh = location.hash.slice(1), was = S.view;
   if (hsh.startsWith('e-')) {
     S.view = 'calendar'; S.sel = { k: 'ev', id: hsh.slice(2) };
     const d = pd(S.events.find((e) => e.event_id === S.sel.id)?.start_date); // show the event's month
     if (d) S.month = new Date(d.getFullYear(), d.getMonth(), 1);
   }
   else S.view = hsh || 'calendar';
+  if (S.view !== was) { typed.clear(); picked.clear(); } // leaving a page drops what was not saved
   render();
 }
 addEventListener('hashchange', route);
@@ -626,7 +700,8 @@ function eventBody(e) {
 }
 // ------------------------------------------------------------------ add, edit, cancel and clear events (UC 09, FR-16 to FR-19, FR-22)
 const EVTYPES = ['Public', 'Member', 'Partner', 'Proposed by team'];
-function eventForm({ event: e, date, find }) {
+// id: made once per form, so sending it again after a lost reply never adds the event twice (NFR-31).
+function eventForm({ event: e, date, find, id: newId = crypto.randomUUID() }) {
   const E = e || find || {}, inp = (v, at) => h('input', { value: v ?? '', ...at });
   const F = { title: inp(E.title, { required: true, maxlength: 200, placeholder: 'Event name' }),
     start_date: inp(E.start_date || date, { type: 'date', required: true }),
@@ -654,11 +729,14 @@ function eventForm({ event: e, date, find }) {
     if (e) { // only send what changed, so the change history stays readable
       for (const k of Object.keys(row)) if ((row[k] ?? null) === (e[k] ?? null)) delete row[k];
       if (!Object.keys(row).length) { $('#dlg').close(); return; }
-    } else if (!find) { row.event_id = crypto.randomUUID(); row.created_by = S.session.user.id; }
+    } else if (!find) { row.event_id = newId; row.created_by = S.session.user.id; }
     save.disabled = true; save.textContent = 'Saving…';
     let id = e?.event_id || row.event_id, error;
     if (find) ({ data: id, error } = await sb.rpc('publish_find', { p_find_id: find.find_id, p: row }));
     else ({ error } = e ? await sb.from('events').update(row).eq('event_id', e.event_id) : await sb.from('events').insert(row));
+    if (error?.code === '23505' && row.event_id) { // the first try did arrive: keep that event, with what the form says now
+      const { event_id, created_by, ...now } = row; ({ error } = await sb.from('events').update(now).eq('event_id', newId));
+    }
     if (error) return fail(errText(error));
     $('#dlg').close();
     toast(e ? 'Saved. The shared calendar updates within 5 minutes.' : find ? 'Published as Open. The calendar entry is now the event\'s; it updates within 5 minutes.'
@@ -675,11 +753,12 @@ function eventForm({ event: e, date, find }) {
     e ? null : h('p', { class: 'small mut', style: 'margin:0' }, (find ? 'Publishing takes over the entry in the ' + CALNAME[find.gcal_calendar] + ' calendar, so it is not listed twice. ' : '')
       + 'New events start as Open. Teams must be assigned by the Monday of the week before the event.'),
     err, h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg(e ? 'Edit event' : find ? 'Review and publish' : 'Add event', [form]);
+  showDlg(e ? 'Edit event' : find ? 'Review and publish' : 'Add event', [form], { k: 'event', event: e?.event_id, find: find?.find_id, id: newId });
   dlgRedraw = null; // a form is open: live updates must not wipe what the user typed
   F.title.focus();
 }
-async function setCancelled(e, cancel) {
+const setCancelled = (e, cancel) => once('cancel' + e.event_id, () => setCancelledNow(e, cancel));
+async function setCancelledNow(e, cancel) {
   if (cancel && !confirm('Mark "' + e.title + '" cancelled? It stays on the calendar crossed out, closes to requests, and is removed from the shared calendar within 5 minutes.')) return;
   const { error } = await sb.from('events').update({ status: cancel ? 'cancelled' : 'open' }).eq('event_id', e.event_id);
   if (error) return toast(errText(error), 1);
@@ -726,9 +805,10 @@ function amForm(teamId, c) {
     h('p', { class: 'mut', style: 'margin:0' }, teamName(teamId) + '. Account managers can get Google Calendar invites for the team\'s events. They do not need to sign in.'),
     field('Name', name), field('Email', email), err,
     h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg(c ? 'Change account manager' : 'Add an account manager', [form]); dlgRedraw = null; email.focus();
+  showDlg(c ? 'Change account manager' : 'Add an account manager', [form], { k: 'am', team: teamId, id: c?.contact_id }); dlgRedraw = null; email.focus();
 }
-async function amRemove(c) {
+const amRemove = (c) => once('amRemove' + c.contact_id, () => amRemoveNow(c));
+async function amRemoveNow(c) {
   if (!confirm('Remove ' + (c.name || c.email) + ' from ' + teamName(c.team_id) + '? Invites already sent are not cancelled.')) return;
   const { error } = await sb.from('team_contacts').delete().eq('contact_id', c.contact_id);
   if (error) return toast(errText(error), 1);
@@ -962,28 +1042,30 @@ function decideForm(r) {
       : h('p', { class: 'small mut', style: 'margin:0' }, 'Untick anything you are not approving, or lower the sponsorship amount. The team sees exactly what was approved.'),
     field('Decision', mode), asksBox, field('Note to the team', note), err,
     h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg('Decide', [form]); dlgRedraw = null;
+  showDlg('Decide', [form], { k: 'decide', id: r.request_id }); dlgRedraw = null;
 }
-async function dropTeam(e) {
+const dropTeam = (e) => once('dropTeam' + e?.event_id, () => dropTeamNow(e));
+async function dropTeamNow(e) {
   if (!e) return;
   const t = teamName(e.assigned_team_id), next = queueOf(e.event_id)[0];
   if (!confirm('Drop ' + t + ' from ' + e.title + '? ' + (next ? next.team_name + ' is next in line and can then be approved.' : 'The event opens to teams again.'))) return;
   const { error } = await sb.rpc('drop_team', { p_event_id: e.event_id, p_note: null });
   if (error) return toast(errText(error), 1);
-  toast(t + ' dropped. ' + (next ? next.team_name + ' is next in line.' : 'The event is open again.'));
-  await refresh().catch((x) => toast(errText(x), 1));
+  try { await refresh(); } catch (x) { return toast(errText(x), 1); }
+  const now = queueOf(e.event_id)[0]; // read after saving: the queue may have changed in the meantime
+  toast(t + ' dropped. ' + (now ? now.team_name + ' is next in line.' : 'The event is open again.'));
 }
 // Partnerships only and Partnerships attending (UC 09, FR-35, FR-36).
 function pshipBox(e, q) {
-  const reserve = h('button', { type: 'button', class: e.partnerships_only ? '' : 'pri', onclick: async (x) => {
+  const reserve = h('button', { type: 'button', class: e.partnerships_only ? '' : 'pri', onclick: async () => {
     const on = !e.partnerships_only;
     if (on) {
       const parts = [e.assigned_team_id ? 'drops ' + teamName(e.assigned_team_id) : '', q.length ? 'declines ' + q.length + ' request' + (q.length > 1 ? 's' : '') : ''].filter(Boolean);
       if (!confirm('Set ' + e.title + ' to Partnerships only? It is hidden from team leads, viewers and the shared calendars' + (parts.length ? ', and ' + parts.join(' and ') : '') + '.')) return;
     }
-    x.currentTarget.disabled = true;
+    reserve.disabled = true;
     const { data, error } = await sb.rpc('set_partnerships_only', { p_event_id: e.event_id, p_on: on });
-    if (error) { x.currentTarget.disabled = false; return toast(errText(error), 1); }
+    if (error) { reserve.disabled = false; return toast(errText(error), 1); }
     toast(on ? 'Partnerships only.' + (data.declined ? ' ' + data.declined + ' request' + (data.declined > 1 ? 's' : '') + ' declined.' : '') : 'Open to teams again.');
     await refresh().catch((y) => toast(errText(y), 1));
   } }, e.partnerships_only ? 'Open to teams' : 'Partnerships only');
@@ -1021,15 +1103,16 @@ function opsCard(e) {
   const prog = h('div', { class: 'prog', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(CHECK.length), 'aria-valuenow': String(done), 'aria-label': 'Checklist' },
     h('i', { style: 'width:' + Math.round(done / CHECK.length * 100) + '%' }));
   const count = h('div', { class: 'small mut' }, done + ' of ' + CHECK.length + ' done');
-  const qr = h('input', { type: 'url', maxlength: 500, value: o.qr_url || '', placeholder: 'https://' });
-  const brief = h('textarea', { rows: '4', placeholder: 'Call time, booth number, ingress gate, dress code, contact on site' }, o.brief || '');
+  const qr = keep('qr-' + e.event_id, h('input', { type: 'url', maxlength: 500, value: o.qr_url || '', placeholder: 'https://' }));
+  const brief = keep('brief-' + e.event_id, h('textarea', { rows: '4', placeholder: 'Call time, booth number, ingress gate, dress code, contact on site' }, o.brief || ''));
   const saveB = h('button', { type: 'button', onclick: async () => {
     const u = qr.value.trim();
     if (u && !safeUrl(u)) return toast('The QR link must start with https://', 1);
     saveB.disabled = true;
+    const now = [[qr, qr.value], [brief, brief.value]];
     const ok = await saveOps(e.event_id, { qr_url: u || null, brief: brief.value.trim() || null });
     saveB.disabled = false;
-    if (ok) toast('Saved.');
+    if (ok) { forget(...now); toast('Saved.'); }
   } }, 'Save link and brief');
   return h('div', { class: 'card' },
     h('h3', {}, h('a', { href: '#e-' + e.event_id }, e.title)),
@@ -1122,9 +1205,10 @@ function roleTeamFields(roleVal, teamVal) {
   return { roleSel, teamSel, roleField: field('Role', roleSel), teamField, read: () => ({ role: roleSel.value, team: roleSel.value === 'team_lead' ? Number(teamSel.value) || null : null }) };
 }
 function preSection() {
-  const email = h('input', { type: 'email', maxlength: 254, placeholder: 'name@' + COMPANY_DOMAIN, 'aria-label': 'Email to pre-assign' });
-  const pname = h('input', { maxlength: 100, placeholder: 'Full name (optional)', 'aria-label': 'Name (optional)' });
+  const email = keep('pre-email', h('input', { type: 'email', maxlength: 254, placeholder: 'name@' + COMPANY_DOMAIN, 'aria-label': 'Email to pre-assign' }));
+  const pname = keep('pre-name', h('input', { maxlength: 100, placeholder: 'Full name (optional)', 'aria-label': 'Name (optional)' }));
   const f = roleTeamFields('team_lead', null);
+  keep('pre-role', f.roleSel); keep('pre-team', f.teamSel); f.roleSel.dispatchEvent(new Event('change'));
   const err = h('p', { class: 'err', hidden: true, role: 'alert' }), go = h('button', { type: 'submit', class: 'pri' }, 'Pre-assign');
   const form = h('form', { class: 'f2', style: 'align-items:end', novalidate: true, onsubmit: async (e) => {
     e.preventDefault(); err.hidden = true;
@@ -1135,6 +1219,7 @@ function preSection() {
     const { data, error } = await sb.rpc('preassign_role', { p_email: v, p_role: r, p_team_id: team, p_name: pname.value.trim() || null });
     go.disabled = false;
     if (error) { err.textContent = errText(error); err.hidden = false; return; }
+    forget(...[email, pname, f.roleSel, f.teamSel].map((el) => [el, el.value]));
     const what = r === 'admin' ? 'an admin' : 'team lead of ' + teamName(team);
     toast(data.applied ? v + ' already has an account, so they are now ' + what + '.'
       : 'Pre-assigned. Ask ' + v + ' to sign in at ' + APP_URL + ' with this email. They become ' + what + ' when they do.');
@@ -1170,9 +1255,10 @@ function preEdit(x) {
     S.audit = null; await refresh().catch((y) => toast(errText(y), 1));
   } }, h('p', { class: 'mut', style: 'margin:0' }, x.email), field('Name (optional)', pname), f.roleField, f.teamField, err,
     h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg('Change pre-assignment', [form]); dlgRedraw = null;
+  showDlg('Change pre-assignment', [form], { k: 'pre', id: x.pre_assignment_id }); dlgRedraw = null;
 }
-async function preRemove(x) {
+const preRemove = (x) => once('preRemove' + x.pre_assignment_id, () => preRemoveNow(x));
+async function preRemoveNow(x) {
   if (!confirm('Remove the pre-assignment for ' + x.email + '? If they sign in later, they start as a viewer.')) return;
   const { error } = await sb.from('pre_assignments').delete().eq('pre_assignment_id', x.pre_assignment_id);
   if (error) return toast(errText(error), 1);
@@ -1208,7 +1294,7 @@ function userForm(u) {
     h('p', { class: 'mut', style: 'margin:0' }, u.email), field('Name', nameIn), field('Role', roleSel), teamField,
     h('p', { class: 'small mut', style: 'margin:0' }, 'Admins approve requests and run event ops. Team leads request events for their team. Viewers see the calendar only.'),
     err, h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg('Change name, role or team', [form]); dlgRedraw = null;
+  showDlg('Change name, role or team', [form], { k: 'user', id: u.user_id }); dlgRedraw = null;
 }
 // Add or rename a team (FR-06).
 function teamForm(t) {
@@ -1228,7 +1314,7 @@ function teamForm(t) {
     S.audit = null; await refresh().catch((x) => toast(errText(x), 1));
   } },
     field('Team name', name), err, h('div', { class: 'acts' }, go, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg(t ? 'Rename ' + t.name : 'Add a team', [form]); dlgRedraw = null;
+  showDlg(t ? 'Rename ' + t.name : 'Add a team', [form], { k: 'team', id: t?.team_id }); dlgRedraw = null;
   setTimeout(() => name.focus(), 0);
 }
 // Change history (FR-07): the latest 100 audit entries, filtered by person or event.
@@ -1350,7 +1436,8 @@ function field(label, el) { return h('label', {}, label, el); }
 function regionOpts(sel) {
   return ['Metro Manila', ...AREAS, 'Online'].map((r) => h('option', { value: r, selected: r === sel || null }, r));
 }
-function requestForm({ kind, event: e, date, edit, admin }) {
+function requestForm({ kind, event: e, date, edit, admin, id = crypto.randomUUID() }) {
+  let firstTry = null;
   const today = manilaToday(), a = edit ? reqAsks(edit) : { attend: true };
   const inp = (v, at) => h('input', { value: v ?? '', ...at });
   const teamSel = h('select', { required: true }, h('option', { value: '' }, 'Pick a team'),
@@ -1397,11 +1484,13 @@ function requestForm({ kind, event: e, date, edit, admin }) {
       if (p.proposed_url && !safeUrl(p.proposed_url)) return fail('The link must start with https://');
     } else p.event_id = e.event_id;
     save.disabled = true; save.textContent = 'Sending…';
+    const says = JSON.stringify(p); firstTry ??= says; if (!edit) p.request_id = id; // one ID per form: a repeat is saved once (NFR-31)
     const { data, error } = edit ? await sb.rpc('resubmit_request', { p_request_id: edit.request_id, p }) : await sb.rpc('submit_request', { p });
     if (error) return fail(errText(error));
     $('#dlg').close();
-    toast(edit ? 'Resubmitted. Partnerships will review it again.' : kind === 'propose' ? 'Proposal sent to Partnerships.'
-      : 'Request sent. ' + (admin ? 'The team is' : 'You are') + ' #' + data.position + ' in the queue.');
+    if (data.repeat && says !== firstTry) toast('Your first try had already arrived, so that one was kept without your last changes. To change it, withdraw it and send a new one.', 1);
+    else toast(edit ? 'Resubmitted. Partnerships will review it again.' : kind === 'propose' ? 'Proposal sent to Partnerships.'
+      : 'Request sent.' + (data.position ? ' ' + (admin ? 'The team is' : 'You are') + ' #' + data.position + ' in the queue.' : ''));
     await refresh().catch((x) => toast(errText(x), 1));
   } },
     kind === 'join' ? h('p', { class: 'mut', style: 'margin:0' }, e.title + ' · ' + fdr(e.start_date, e.end_date))
@@ -1416,27 +1505,31 @@ function requestForm({ kind, event: e, date, edit, admin }) {
     h('div', { class: 'f2' }, field('How many will attend', head), field('Who', people)),
     field('Notes', note), err,
     h('div', { class: 'acts' }, save, h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Cancel')));
-  showDlg(edit ? 'Edit request' : kind === 'propose' ? 'Propose an event' : admin ? 'Add a request for a team' : 'Request this event', [form]);
+  showDlg(edit ? 'Edit request' : kind === 'propose' ? 'Propose an event' : admin ? 'Add a request for a team' : 'Request this event', [form], { k: 'request', kind, event: kind === 'join' ? e.event_id : null, edit: edit?.request_id, admin: !!admin, id });
   dlgRedraw = null; // a form is open: live updates must not wipe what the user typed
 }
-async function withdraw(r) {
+const withdraw = (r) => once('withdraw' + r.request_id, () => withdrawNow(r));
+async function withdrawNow(r) {
   if (!confirm('Withdraw this request? Your team leaves the queue.')) return;
   const { error } = await sb.rpc('withdraw_request', { p_request_id: r.request_id });
   if (error) return toast(errText(error), 1);
   toast('Withdrawn.'); await refresh().catch((x) => toast(errText(x), 1));
 }
-async function askDrop(r) {
+const askDrop = (r) => once('askDrop' + r.request_id, () => askDropNow(r));
+async function askDropNow(r) {
   if (!confirm('Ask Partnerships to drop your team from this event? Your team keeps it until they confirm.')) return;
   const { error } = await sb.rpc('ask_drop', { p_request_id: r.request_id });
   if (error) return toast(errText(error), 1);
   toast('Partnerships will see your drop request.'); await refresh().catch((x) => toast(errText(x), 1));
 }
 let dlgRedraw = null;
-function showDlg(title, body) {
-  const dlg = $('#dlg');
+// again: how to open this form again if the sign-in ends while it is open.
+function showDlg(title, body, again = null) {
+  const dlg = $('#dlg'); dlgSpec = again;
   $('#dlgbody').replaceChildren(h('div', { class: 'x' }, h('h2', {}, title), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')), ...body);
   if (!dlg.open) dlg.showModal();
 }
+$('#dlg').addEventListener('close', () => { if (dlgSpec) { dlgSpec = null; localStorage.removeItem(DRAFT_KEY); } }); // sent or cancelled
 function dayList(ds) {
   const l = items().filter((x) => x.start <= ds && x.end >= ds);
   dlgRedraw = () => dayList(ds);
@@ -1519,7 +1612,7 @@ function drawTour() {
 
 // ------------------------------------------------------------------ boot
 async function start(session) {
-  S.session = session; S.offline = false;
+  S.session = session; S.offline = false; if (session) S.ended = null;
   if (!session) { rememberPage(); render(); return; }
   openRememberedPage();
   try {
@@ -1531,8 +1624,9 @@ async function start(session) {
     else toast(errText(e), 1);
   }
   route();
+  const back = S.profile && !S.offline && S.loaded && restoreDraft();
   // The tutorial starts on its own once per user (FR-08), never during a role preview.
-  if (S.profile && !S.offline && !S.profile.tutorial_completed && !previewing()) setTimeout(startTour, 400);
+  if (S.profile && !S.offline && !S.profile.tutorial_completed && !previewing() && !back) setTimeout(startTour, 400);
 }
 // Still signed in but no connection: try again when the network returns, and every 30 seconds.
 let retrying = false;
@@ -1543,7 +1637,15 @@ function retryWhenBack() {
 }
 let booted = false; // events during start-up are handled by boot() itself
 sb.auth.onAuthStateChange((event, session) => {
-  if (event === 'SIGNED_OUT') { S.session = null; S.offline = false; if (booted) render(); return; }
+  if (event === 'SIGNED_OUT') {
+    if (!S.session) return;
+    if (!leaving) { // the sign-in ended by itself: keep the page and anything typed, and say so in plain words
+      const kept = saveDraft(); rememberPage();
+      S.ended = 'Your sign-in ended. Sign in again to go on.' + (kept ? ' What you typed is kept on this device for an hour and comes back after you sign in.' : '');
+      dlgSpec = null; if ($('#dlg').open) $('#dlg').close();
+    }
+    clearSession(); if (booted) render(); return;
+  }
   if (!booted || !session || !['SIGNED_IN', 'TOKEN_REFRESHED'].includes(event)) return;
   if (!S.session || S.offline) start(session);
   else if (session.user.id !== S.session.user.id) location.reload(); // another tab signed in to a different account

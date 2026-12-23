@@ -37,7 +37,7 @@ begin
 
   -- Sent again because the first reply was lost: it is already saved, so answer as if it had just arrived (NFR-31).
   if exists (select 1 from public.requests where request_id = v_id and submitted_by = auth.uid()) then
-    return jsonb_build_object('request_id', v_id, 'position', (
+    return jsonb_build_object('request_id', v_id, 'repeat', true, 'position', (
       select nullif(count(*), 0) from public.requests m join public.requests r on r.event_id = m.event_id and r.kind = 'join'
          and r.status in ('pending', 'revise') and r.created_at <= m.created_at
        where m.request_id = v_id and m.kind = 'join'));

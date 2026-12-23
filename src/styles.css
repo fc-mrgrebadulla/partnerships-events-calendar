@@ -2,7 +2,9 @@
 :root{color-scheme:light dark;--bg:light-dark(#F6F8F8,#04161c);--card:light-dark(#FFFFFF,#0a232b);--ink:light-dark(#111928,#e9f3f3);--txt:light-dark(#405D63,#bcd3d4);--mut:light-dark(#66787C,#93acae);--line:light-dark(#E2EDEC,#173a42);--soft:light-dark(#EDF2F2,#0f2d35);--open:light-dark(#006772,#7fd8d8);--openbg:light-dark(#EBF7F7,#0b3a3f);--pend:light-dark(#8A5A00,#f2c46a);--pendbg:light-dark(#FBF4E4,#3a2c0c);--asg:light-dark(#405D63,#c5d4cd);--asgbg:light-dark(#EDF2F2,#1b2f33);--prop:light-dark(#DC2052,#ff9cb5);--propbg:light-dark(#FDEEF1,#3d1424);--mine:#00A5A6;--acc:light-dark(#023844,#00A5A6);--teal:#00A5A6;--bad:light-dark(#DC2052,#ff8a9d);--sh:0 2px 8px rgba(17,25,40,.04),0 -2px 8px rgba(17,25,40,.04)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--txt);font:500 15px/1.5 "Plus Jakarta Sans",system-ui,sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--txt);font:500 15px/1.5 "Plus Jakarta Sans",system-ui,sans-serif;overflow-x:clip;overflow-wrap:break-word}
+/* A long name without spaces wraps inside its card (NFR-22). */
+.card h3,.q .hd span:first-child,.panel h2,.row .t,.dayrow .t{overflow-wrap:anywhere;min-width:0}
 h1,h2,h3{line-height:1.2;margin:0;color:var(--ink);font-weight:600}a{color:var(--teal)}
 button,select,input,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--txt);border-radius:8px;padding:9px 16px;min-height:44px;font-weight:700;font-size:14px}
